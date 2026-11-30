@@ -317,7 +317,11 @@ class Shelf:
 
     @staticmethod
     def _public_note(row: dict) -> dict:
-        return {key: row[key] for key in ("id", "name", "title", "summary", "user_note", "note_revision")} | {
+        detail = ("id", "name", "path", "folder", "origin_name", "title", "tags", "country", "captured_at",
+                  "user_note", "note_revision")
+        return {key: row[key] for key in detail} | {
+            "summary": row["summary"] or row["visual_caption"],
+            "described_by_claude": bool(row["summarized"] == 1),
             "local_only": not cloud_candidate(row) or row["kind"] == "key",
             "keep_on_mac": bool(row["keep_on_mac"]),
         }
@@ -481,7 +485,7 @@ class Shelf:
             return 0
         try:
             d = self.llm.describe(block, jpeg)
-            summary = d.summary.strip()[:850]
+            summary = d.summary.strip()[:480]
             if not summary:
                 raise ValueError("Claude returned an empty summary")
         except LLMUnavailable:
@@ -538,15 +542,36 @@ class Shelf:
     def _public(r: dict) -> dict:
         return {k: r.get(k) for k in ("id", "path", "name", "folder", "title", "summary", "tags", "kind",
                                       "mtime", "added_at", "status", "source_url", "excerpt", "country",
-                                      "captured_at", "visual_caption", "user_note")} | \
+                                      "captured_at", "visual_caption", "user_note", "match_detail")} | \
                {"exists": os.path.exists(r["path"]), "why": r.get("why", "")}
+
+    def _match_detail(self, row: dict, filters: SearchFilters) -> str:
+        fields = (("Your note", row.get("user_note")), ("Original name", row.get("origin_name")),
+                  ("File name", row.get("name")), ("Title", row.get("title")), ("Folder", row.get("folder")),
+                  ("Visible text", row.get("visual_text")), ("File text", row.get("text_excerpt")),
+                  ("Tags", row.get("tags")), ("Description", row.get("summary")))
+        words = self.db.search_words(filters.text)
+        matches = [(label, [word for word in words if word.rstrip(".") in (value or "").casefold()])
+                   for label, value in fields]
+        label, hits = max(matches, key=lambda pair: len(pair[1]))
+        if hits:
+            return label + " · " + ", ".join(hits[:4])
+        metadata = []
+        if filters.country:
+            metadata.append(filters.country)
+        if filters.start_date and row.get("captured_at"):
+            metadata.append(row["captured_at"][:10])
+        if filters.kind:
+            metadata.append((filters.extension or filters.kind).capitalize())
+        return "Matched filters · " + ", ".join(metadata) if metadata else ""
 
     def search(self, q: str, limit: int = 30) -> list[dict]:
         filters = parse_search(q)
         rows = self.db.search(q, limit=limit, filters=filters)
         if not rows and not filters.active:
             rows = self._spotlight(q, limit)
-        return [self._public(r) for r in rows if os.path.exists(r["path"])]
+        return [self._public(dict(r, match_detail=self._match_detail(r, filters))) for r in rows
+                if os.path.exists(r["path"])]
 
     def _spotlight(self, q: str, limit: int) -> list[dict]:
         try:
@@ -585,7 +610,7 @@ class Shelf:
                 for pick in self.llm.rerank(question, text).results:
                     row = candidates.pop(pick.id, None)
                     if row:
-                        matches.append(self._public(dict(row, why=pick.why)))
+                        matches.append(self._public(dict(row, why=pick.why, match_detail=self._match_detail(row, filters))))
                 if matches:
                     return matches
         except (RuntimeError, ValueError) as e:
