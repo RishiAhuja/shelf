@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+app/.build/
+*.pyc
+.DS_Store
+/downloads-cleanup-log.tsv
+/downloads-duplicates.txt
