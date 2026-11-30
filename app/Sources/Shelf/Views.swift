@@ -8,11 +8,12 @@ struct ContentView: View {
     @EnvironmentObject var m: ShelfModel
     @State private var tab: Tab = .search
     @State private var noteFileID: Int?
+    @State private var matchReason: String?
 
     var body: some View {
         VStack(spacing: 0) {
             if let fileID = noteFileID {
-                FileNoteEditor(fileID: fileID) { noteFileID = nil }
+                FileNoteEditor(fileID: fileID, matchReason: matchReason) { noteFileID = nil }
                     .id(fileID)
             } else {
                 mainContent
@@ -40,8 +41,14 @@ struct ContentView: View {
             Divider()
             Group {
                 switch tab {
-                case .search: SearchView { noteFileID = $0 }
-                case .recent: RecentView { noteFileID = $0 }
+                case .search: SearchView { file in
+                    matchReason = [file.why, file.match_detail].compactMap { $0 }.first { !$0.isEmpty }
+                    noteFileID = file.id
+                }
+                case .recent: RecentView {
+                    matchReason = nil
+                    noteFileID = $0
+                }
                 case .inbox: InboxView()
                 case .status: StatusView()
                 }
@@ -62,7 +69,7 @@ struct SearchView: View {
     private enum Focus { case field, results }
 
     @EnvironmentObject var m: ShelfModel
-    let editContext: (Int) -> Void
+    let editContext: (FileHit) -> Void
     @FocusState private var focus: Focus?
     @State private var selection: String?
     @State private var previewURL: URL?
@@ -132,7 +139,7 @@ struct SearchView: View {
                     HStack {
                         Button("Quick Look") { previewURL = URL(fileURLWithPath: selected.path) }
                         if selected.id > 0 {
-                            Button("Details") { editContext(selected.id) }
+                            Button("Details") { editContext(selected) }
                         }
                         Spacer()
                     }
@@ -149,7 +156,7 @@ struct SearchView: View {
 struct FileRow: View {
     @EnvironmentObject var m: ShelfModel
     let f: FileHit
-    let editContext: (Int) -> Void
+    let editContext: (FileHit) -> Void
     let quickLook: () -> Void
     @State private var preview: NSImage?
 
@@ -178,7 +185,7 @@ struct FileRow: View {
             Button("Copy Path") { m.copy(f.path) }
             if f.id > 0 {
                 Divider()
-                Button((f.user_note ?? "").isEmpty ? "Add context…" : "Edit context…") { editContext(f.id) }
+                Button("Details and context…") { editContext(f) }
             }
         }
         .task(id: f.path) {
@@ -273,12 +280,14 @@ struct RecentView: View {
 struct FileNoteEditor: View {
     @EnvironmentObject var m: ShelfModel
     let fileID: Int
+    let matchReason: String?
     let close: () -> Void
     @State private var entry: FileNote?
     @State private var note = ""
     @State private var error = ""
     @State private var feedback = ""
     @State private var saving = false
+    @State private var previewURL: URL?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -287,40 +296,42 @@ struct FileNoteEditor: View {
                 Button(action: close) { Label("Back", systemImage: "chevron.left") }
                     .buttonStyle(.borderless).disabled(saving)
                 Spacer()
-                Text("File context").font(.headline)
+                Text("File details").font(.headline)
                 Spacer()
             }
             Divider()
             if let entry {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(entry.title ?? entry.name).font(.headline).lineLimit(2)
-                    if entry.title != nil && entry.title != entry.name {
-                        Text(entry.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        details(entry)
+                        Text("Your note").font(.subheadline.weight(.semibold))
+                        TextEditor(text: $note)
+                            .font(.body).focused($focused).accessibilityLabel("Your note")
+                            .disabled(saving)
+                            .padding(6)
+                            .frame(height: 116)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary) }
+                        if trimmedNote.unicodeScalars.count > 2000 {
+                            Text("Keep your note under 2,000 characters.").font(.caption).foregroundStyle(.red)
+                        } else if !feedback.isEmpty && trimmedNote == entry.user_note {
+                            Text(feedback).font(.caption).foregroundStyle(.secondary)
+                        } else if entry.local_only {
+                            Text("This note is used for local search.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Claude can use your note to refresh the description and tags.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Toggle("Keep on this Mac", isOn: Binding(get: { self.entry?.keep_on_mac ?? false },
+                            set: { value in Task { await updatePrivacy(value) } }))
+                            .disabled(saving)
+                            .help("Exclude this file from future Claude requests.")
+                        if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
                     }
-                    if let summary = entry.summary, !summary.isEmpty {
-                        Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("Your note").font(.subheadline.weight(.semibold))
-                TextEditor(text: $note)
-                    .font(.body).focused($focused).accessibilityLabel("Your note")
-                    .disabled(saving)
-                    .padding(6)
-                    .frame(minHeight: 120)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary) }
-                if trimmedNote.unicodeScalars.count > 2000 {
-                    Text("Keep your note under 2,000 characters.").font(.caption).foregroundStyle(.red)
-                } else if !feedback.isEmpty && trimmedNote == entry.user_note {
-                    Text(feedback).font(.caption).foregroundStyle(.secondary)
-                } else if entry.local_only {
-                    Text("This note is used for local search.").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Add details you’ll want to search for. Claude can use this note to refresh the description and tags.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack {
+                    Button("Quick Look") { previewURL = URL(fileURLWithPath: entry.path) }
                     Spacer()
                     if saving { ProgressView().controlSize(.small) }
                     Button("Save note") { Task { await save(entry) } }
@@ -337,6 +348,7 @@ struct FileNoteEditor: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(16)
+        .shelfQuickLook($previewURL)
         .task {
             do {
                 let current = try await API.shared.get("/api/note?id=\(fileID)", as: FileNote.self)
@@ -348,6 +360,43 @@ struct FileNoteEditor: View {
     }
 
     private var trimmedNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @ViewBuilder private func details(_ entry: FileNote) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(entry.title ?? entry.name).font(.headline).lineLimit(2)
+            Text("\(entry.folder) / \(entry.name)").font(.caption).foregroundStyle(.secondary)
+            if let original = entry.origin_name, !original.isEmpty, original != entry.name {
+                LabeledContent("Original name", value: original).font(.caption)
+            }
+            let capture = [entry.country, entry.captured_at.map { String($0.prefix(10)) }]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            if !capture.isEmpty { LabeledContent("Capture", value: capture).font(.caption) }
+            if let matchReason {
+                LabeledContent("Why it matched", value: matchReason).font(.caption)
+            }
+            if let summary = entry.summary, !summary.isEmpty {
+                Text(entry.described_by_claude ? "Claude description" : "Description")
+                    .font(.caption.weight(.semibold)).padding(.top, 3)
+                Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+            }
+            if let tags = entry.tags, !tags.isEmpty {
+                Text(tags.split(separator: ",").prefix(8).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private func updatePrivacy(_ enabled: Bool) async {
+        saving = true
+        error = ""
+        defer { saving = false }
+        do {
+            let saved = try await API.shared.post("/api/privacy", ["id": fileID, "enabled": enabled], as: FileNote.self)
+            entry = saved
+            feedback = saved.local_only ? "This file stays on this Mac." : "Claude descriptions are available for this file."
+        } catch { self.error = error.localizedDescription }
+    }
 
     private func save(_ entry: FileNote) async {
         saving = true

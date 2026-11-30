@@ -12,6 +12,7 @@ struct FileHit: Codable, Identifiable, Hashable {
     let mtime: Double?
     let exists: Bool?
     let why: String?
+    let match_detail: String?
     let excerpt: String?
     let country: String?
     let captured_at: String?
@@ -29,11 +30,19 @@ struct FileHit: Codable, Identifiable, Hashable {
 struct FileNote: Codable {
     let id: Int
     let name: String
+    let path: String
+    let folder: String
+    let origin_name: String?
     let title: String?
     let summary: String?
+    let tags: String?
+    let country: String?
+    let captured_at: String?
     let user_note: String
     let note_revision: Int
     let local_only: Bool
+    let keep_on_mac: Bool
+    let described_by_claude: Bool
 }
 
 struct ShelfEvent: Codable, Identifiable, Hashable {
