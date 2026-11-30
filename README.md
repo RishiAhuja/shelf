@@ -19,7 +19,9 @@ Maybe you remember the topic of a PDF, the words on a screenshot, or the country
 
 ## Get Shelf
 
-**The Apple Silicon preview requires macOS 15 or later.** The public download is in preparation. Signed builds will appear on [GitHub Releases](https://github.com/RishiAhuja/shelf/releases). If you have a preview disk image, you can start here.
+**Apple Silicon · macOS 15 or later.** [Download Shelf 0.1.0 Preview 1](https://github.com/RishiAhuja/shelf/releases/tag/v0.1.0-preview.1).
+
+The preview uses an ad hoc signature. macOS Gatekeeper may block the app when you first open it. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
 
 1. Open the `.dmg` and drag **Shelf.app** into **Applications**.
 2. Open Shelf from Applications and allow it to access Downloads when macOS asks.
