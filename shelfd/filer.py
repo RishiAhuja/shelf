@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import plistlib
 import re
@@ -46,6 +47,11 @@ def identity(path: Path) -> list[int] | None:
     except FileNotFoundError:
         return None
     return [info.st_dev, info.st_ino] if stat.S_ISREG(info.st_mode) else None
+
+
+def file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def archive_destination(old: Path) -> Path:

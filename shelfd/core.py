@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import filer, taxonomy, visual
+from . import filer, taxonomy, versions, visual
 from .config import INBOX_NAME, PRIVATE_TOP, ROOT, Settings
 from .db import DB, VISUAL_COLUMNS, rel_folder
 from .extract import IMAGE, Info, inspect
@@ -103,6 +103,8 @@ class Shelf:
         for r in cands:
             if r["path"] == info.path or (r["ext"] or "") != info.ext or not cloud_candidate(r):
                 continue
+            if not versions.clearly_newer(info.name, r["origin_name"] or r["name"]):
+                continue
             s = self.similarity(info.text, r["text_excerpt"] or "")
             if s > score:
                 best, score = filer.rel(r["path"]), s
@@ -158,6 +160,22 @@ class Shelf:
             d.reason = f"Newer version of {match} ({score:.0%} same text). " + d.reason
         return d
 
+    def _verified_previous_version(self, info: Info, proposed: str) -> Path | None:
+        previous = ROOT / filer.clean_folder(proposed)
+        row = self.db.by_path(str(previous))
+        if (not row or previous == Path(info.path) or "_old-versions" in previous.parts or row["ext"] != info.ext
+                or not cloud_candidate(row)
+                or file_signature(previous) != (row["inode"], row["size"], row["mtime"])):
+            return None
+        if not versions.clearly_newer(info.name, row["origin_name"] or row["name"]):
+            return None
+        evidence = max(row["text_excerpt"] or "", row["visual_text"] or "", key=len)
+        if self.similarity(info.text, evidence) < 0.8:
+            return None
+        if info.size == row["size"] and filer.file_digest(Path(info.path)) == filer.file_digest(previous):
+            return None
+        return previous
+
     def _valid_folder(self, folder: str) -> str:
         folder = filer.clean_folder(folder)
         if not folder or folder.split("/")[0] not in taxonomy.top_levels() | {"Installers", "Media", "Personal"}:
@@ -186,18 +204,21 @@ class Shelf:
                           confidence=d.confidence, reason=d.reason, origin_name=info.name,
                           sensitive=int(d.source == "private"), summarized=int(d.source == "llm"))
             if folder and d.confidence >= self.s.confidence_threshold and not err:
-                return self._file(p, info, folder, name, d, fields)
+                previous = self._verified_previous_version(info, d.previous_version) if d.previous_version else None
+                if d.previous_version and previous is None:
+                    reason = "Review the suggested replacement. Shelf could not verify that it is a newer version."
+                    fields["reason"] = reason
+                    return self._to_inbox(p, info, folder, name, d, fields, reason)
+                return self._file(p, info, folder, name, d, fields, previous=previous)
             return self._to_inbox(p, info, folder, name, d, fields, err)
 
     def _file(self, p: Path, info: Info, folder: str, name: str, d: Decision, fields: dict,
-              kind: str = "filed") -> dict:
+              kind: str = "filed", previous: Path | None = None) -> dict:
         pairs: list[tuple[Path, Path]] = []
         target = ROOT / folder / name
-        prev = (ROOT / filer.clean_folder(d.previous_version)) if d.previous_version else None
-        prior_row = self.db.by_path(str(prev)) if prev and prev != p else None
-        if prev and prior_row and prior_row["ext"] == info.ext and cloud_candidate(prior_row):
-            pairs.append((prev, filer.archive_destination(prev)))
-            target = prev.parent / name
+        if previous:
+            pairs.append((previous, filer.archive_destination(previous)))
+            target = previous
         steps = filer.plan_moves(pairs + [(p, target)])
         new = Path(steps[-1]["destination"])
         where = filer.rel(new.parent)
