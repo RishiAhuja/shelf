@@ -12,38 +12,24 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import filer, taxonomy, versions, visual
-from .config import INBOX_NAME, PRIVATE_TOP, ROOT, Settings
+from .config import INBOX_NAME, ROOT, Settings
 from .db import DB, VISUAL_COLUMNS, rel_folder
-from .extract import Info, inspect
-from .llm import LLM, LLMUnavailable
+from .extract import Info, inspect, is_partial
+from .ai.service import LLM, LLMUnavailable
 from .rules import Decision, media_decision, private_category, private_decision, private_search_context
-from .search_filters import SearchFilters, parse_search
+from .privacy import cloud_candidate, private_path
+from .search import SearchEngine
+from .search_filters import SearchFilters
 
 log = logging.getLogger("shelf.core")
 
 WALK_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".Trash"}
 DESCRIPTION_WORKERS = 6
-
-
-def private_path(path: Path) -> bool:
-    parts = path.relative_to(ROOT).parts
-    return bool(parts and parts[0].casefold() in {name.casefold() for name in PRIVATE_TOP})
-
-
-def cloud_candidate(row: dict) -> bool:
-    if row["sensitive"] or row.get("note_private") or row.get("keep_on_mac"):
-        return False
-    try:
-        path = Path(row["path"])
-        return (not private_path(path) and not private_path(path.resolve(strict=True))
-                and stat.S_ISREG(path.lstat().st_mode))
-    except (OSError, RuntimeError, ValueError):
-        return False
 
 
 def file_signature(path: str | Path) -> tuple[int, int, float] | None:
@@ -85,6 +71,7 @@ class Shelf:
         self.s = settings
         self.db = db
         self.llm = LLM(settings, db)
+        self.search_engine = SearchEngine(db, self.llm)
         self.lock = threading.Lock()
         self.filesystem_lock = threading.Lock()
         self.visual_locks = [threading.Lock() for _ in range(8)]
@@ -327,7 +314,7 @@ class Shelf:
                   "user_note", "note_revision")
         return {key: row[key] for key in detail} | {
             "summary": row["summary"] or row["visual_caption"],
-            "described_by_claude": bool(row["summarized"] == 1),
+            "described_by_ai": bool(row["summarized"] == 1),
             "local_only": not cloud_candidate(row) or row["kind"] == "key",
             "keep_on_mac": bool(row["keep_on_mac"]),
         }
@@ -392,9 +379,9 @@ class Shelf:
         for dirpath, dirnames, filenames in os.walk(ROOT):
             dirnames[:] = [d for d in dirnames if d not in WALK_SKIP and not d.startswith(".")
                            and not d.endswith((".photoslibrary", ".app"))]
-            if Path(dirpath) == ROOT:
-                continue  # top level is the watcher's job
-            seen.extend(os.path.join(dirpath, fn) for fn in filenames if not fn.startswith("."))
+            if Path(dirpath) == ROOT and not self.s.paused:
+                continue  # The watcher handles top-level files while automation is enabled.
+            seen.extend(os.path.join(dirpath, fn) for fn in filenames if not is_partial(fn))
         paths = set(seen)
         added = moved = updated = 0
         if progress:
@@ -432,10 +419,12 @@ class Shelf:
         taxonomy.invalidate()
         return {"added": added, "updated": updated, "moved": moved, "removed": removed, "summarized": done}
 
-    def summarize(self, limit: int, include_images: bool = False) -> int:
+    def summarize(self, limit: int, include_images: bool = False, *, generation: int | None = None) -> int:
         if not self.s.llm_enabled:
             return 0
         n = 0
+        generation = self.llm.generation if generation is None else generation
+        describe = partial(self._describe_one, generation=generation)
         # The CLI and the background service may share this index. Hold the lock only for one batch.
         with ThreadPoolExecutor(max_workers=DESCRIPTION_WORKERS) as workers:
             for start in range(0, limit, DESCRIPTION_WORKERS):
@@ -444,10 +433,10 @@ class Shelf:
                     rows = self.db.to_summarize(min(limit - start, DESCRIPTION_WORKERS), include_images)
                     if not rows:
                         break
-                    n += sum(workers.map(self._describe_one, rows))
+                    n += sum(workers.map(describe, rows))
         return n
 
-    def _describe_one(self, row: dict) -> int:
+    def _describe_one(self, row: dict, *, generation: int) -> int:
         p = Path(row["path"])
         signature = (row["inode"], row["size"], row["mtime"])
         if not cloud_candidate(row) or file_signature(p) != signature:
@@ -468,7 +457,7 @@ class Shelf:
                 jpeg = visual.run(str(p), "jpeg")
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
                 log.info("image preview unavailable for %s: %s", row["name"], e)
-        # An edited or removed note can invalidate metadata from an earlier Claude pass.
+        # An edited or removed note can invalidate metadata from an earlier description.
         past_labels = (row["title"] or "", row["doc_type"] or "") if not (
             row["note_revision"] and row["summarized"]) else ("", "")
         indexed_title, artifact_type = past_labels
@@ -490,10 +479,10 @@ class Shelf:
             self.db.finish_description(row, context_state=-1)
             return 0
         try:
-            d = self.llm.describe(block, jpeg)
+            d = self.llm.describe(block, jpeg, generation=generation)
             summary = d.summary.strip()[:480]
             if not summary:
-                raise ValueError("Claude returned an empty summary")
+                raise ValueError("The model returned an empty summary")
         except LLMUnavailable:
             raise
         except Exception as e:
@@ -543,82 +532,8 @@ class Shelf:
         if file_signature(path) == signature:
             self.db.save_visuals(row, **fields)
 
-    # ----------------------------------------------------------- search ---
-    @staticmethod
-    def _public(r: dict) -> dict:
-        return {k: r.get(k) for k in ("id", "path", "name", "folder", "title", "summary", "tags", "kind",
-                                      "mtime", "added_at", "status", "source_url", "excerpt", "country",
-                                      "captured_at", "visual_caption", "user_note", "match_detail")} | \
-               {"exists": os.path.exists(r["path"]), "why": r.get("why", "")}
-
-    def _match_detail(self, row: dict, filters: SearchFilters) -> str:
-        fields = (("Your note", row.get("user_note")), ("Original name", row.get("origin_name")),
-                  ("File name", row.get("name")), ("Title", row.get("title")), ("Folder", row.get("folder")),
-                  ("Visible text", row.get("visual_text")), ("File text", row.get("text_excerpt")),
-                  ("Tags", row.get("tags")), ("Description", row.get("summary")))
-        words = self.db.search_words(filters.text)
-        matches = [(label, [word for word in words if word.rstrip(".") in (value or "").casefold()])
-                   for label, value in fields]
-        label, hits = max(matches, key=lambda pair: len(pair[1]))
-        if hits:
-            return label + " · " + ", ".join(hits[:4])
-        metadata = []
-        if filters.country:
-            metadata.append(filters.country)
-        if filters.start_date and row.get("captured_at"):
-            metadata.append(row["captured_at"][:10])
-        if filters.kind:
-            metadata.append((filters.extension or filters.kind).capitalize())
-        return "Matched filters · " + ", ".join(metadata) if metadata else ""
-
-    def search(self, q: str, limit: int = 30) -> list[dict]:
-        filters = parse_search(q)
-        rows = self.db.search(q, limit=limit, filters=filters)
-        if not rows and not filters.active:
-            rows = self._spotlight(q, limit)
-        return [self._public(dict(r, match_detail=self._match_detail(r, filters))) for r in rows
-                if os.path.exists(r["path"])]
-
-    def _spotlight(self, q: str, limit: int) -> list[dict]:
-        try:
-            out = subprocess.run(["mdfind", "-onlyin", str(ROOT), q], capture_output=True, text=True,
-                                 timeout=10).stdout.splitlines()
-        except subprocess.SubprocessError:
-            return []
-        return [{"id": 0, "path": p, "name": Path(p).name, "folder": rel_folder(p)} for p in out[:limit]]
+    def search(self, query: str, limit: int = 30) -> list[dict]:
+        return self.search_engine.search(query, limit)
 
     def ask(self, question: str) -> list[dict]:
-        if not question.strip():
-            return []
-        filters = parse_search(question)
-        if not self.s.llm_enabled or not filters.text:
-            return self.search(question, 15)
-        try:
-            plan = self.llm.plan(question)
-            keywords = " ".join(plan.keywords)
-            expanded = replace(filters, text=keywords)
-            rows = self.db.search(question, limit=8, public_only=True, filters=filters)
-            if plan.folder_hint:
-                rows += self.db.search(keywords, limit=8, folder_hint=plan.folder_hint, public_only=True,
-                                       filters=expanded)
-            rows += self.db.search(keywords, limit=18, public_only=True, filters=expanded)
-            candidates = {r["id"]: r for r in rows if cloud_candidate(r)}
-            candidates = dict(list(candidates.items())[:24])
-            if candidates:
-                text = "\n".join(
-                    f"[{r['id']}] {filer.rel(r['path'])} | {(r['title'] or '')[:120]} | "
-                    f"{(r['summary'] or '')[:250]} | tags: {(r['tags'] or '')[:160]} | "
-                    f"excerpt: {(r['excerpt'] or '')[:300]} | "
-                    f"capture date: {r['captured_at'] or ''} | country: {r['country'] or ''} | "
-                    f"modified {time.strftime('%Y-%m-%d', time.localtime(r['mtime'] or 0))}"
-                    for r in candidates.values())
-                matches = []
-                for pick in self.llm.rerank(question, text).results:
-                    row = candidates.pop(pick.id, None)
-                    if row:
-                        matches.append(self._public(dict(row, why=pick.why, match_detail=self._match_detail(row, filters))))
-                if matches:
-                    return matches
-        except (RuntimeError, ValueError) as e:
-            log.info("AI search fell back to local results: %s", e)
-        return self.search(question, 15)
+        return self.search_engine.ask(question)

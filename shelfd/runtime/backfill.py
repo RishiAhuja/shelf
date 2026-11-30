@@ -7,12 +7,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
-from . import visual
-from .core import DESCRIPTION_WORKERS, Shelf
-from .llm import LLMUnavailable
+from .. import visual
+from ..config import DESCRIPTION_SETTING
+from ..core import DESCRIPTION_WORKERS, Shelf
+from ..ai.service import LLMUnavailable
 
 log = logging.getLogger("shelf.backfill")
-ENABLED_KEY = "background_claude_context"
 RETRY_SECONDS = 60
 
 
@@ -21,6 +21,9 @@ class Backfill:
         self.shelf = shelf
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        if shelf.db.kv_get(DESCRIPTION_SETTING) is None:
+            legacy = shelf.db.kv_get("background_claude_context")
+            shelf.db.kv_set(DESCRIPTION_SETTING, legacy if shelf.s.llm_enabled and legacy is not None else "0")
         self.scan_requested = True
         self.legacy_remaining = 0
         self.scan = {"state": "waiting", "checked": 0, "total": 0, "error": ""}
@@ -41,7 +44,7 @@ class Backfill:
                 raise ValueError("AI is disabled in Shelf settings")
             if retry:
                 self.shelf.db.retry_descriptions()
-            self.shelf.db.kv_set(ENABLED_KEY, "1" if enabled else "0")
+            self.shelf.db.kv_set(DESCRIPTION_SETTING, "1" if enabled else "0")
             self.retry_at = 0.0
             if not enabled:
                 self.legacy_remaining = 0
@@ -54,7 +57,7 @@ class Backfill:
                 "visuals": self.shelf.db.visual_counts() | {"available": visual.executable() is not None},
                 "descriptions": self.shelf.db.description_counts() | {
                     "available": self.shelf.s.llm_enabled,
-                    "enabled": self.shelf.db.kv_get(ENABLED_KEY) == "1",
+                    "enabled": self.shelf.db.kv_get(DESCRIPTION_SETTING) == "1",
                     "running": self.running,
                     "retrying": self.retry_at > time.monotonic(),
                 },
@@ -103,8 +106,9 @@ class Backfill:
                 next_scan = time.monotonic() + self.shelf.s.reconcile_minutes * 60
                 continue
 
-            with self.lock:
-                enabled = self.shelf.db.kv_get(ENABLED_KEY) == "1"
+            with self.lock, self.shelf.llm.configuration_lock:
+                enabled = self.shelf.db.kv_get(DESCRIPTION_SETTING) == "1"
+                generation = self.shelf.llm.generation
                 batch = DESCRIPTION_WORKERS if enabled else min(self.legacy_remaining, DESCRIPTION_WORKERS)
                 if not self.shelf.s.llm_enabled or now < self.retry_at:
                     batch = 0
@@ -116,7 +120,7 @@ class Backfill:
                 continue
 
             try:
-                self.shelf.summarize(batch, include_images=enabled)
+                self.shelf.summarize(batch, include_images=enabled, generation=generation)
                 with self.lock:
                     self.legacy_remaining = max(0, self.legacy_remaining - batch)
             except LLMUnavailable as e:

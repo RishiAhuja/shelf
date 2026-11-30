@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS events (
     message TEXT,
     moves TEXT,                  -- JSON list of [src, dst] pairs, in the order applied
     move_identities TEXT,
+    reverses_event_id INTEGER,
+    restored_path TEXT,
     undone INTEGER DEFAULT 0
 );
 
@@ -89,7 +91,10 @@ CREATE TABLE IF NOT EXISTS usage (
     purpose TEXT,
     input_tokens INTEGER,
     output_tokens INTEGER,
-    cost REAL
+    cost REAL,
+    provider TEXT,
+    model TEXT,
+    elapsed_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
@@ -131,8 +136,15 @@ class DB:
                     self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {spec}")
             self.conn.execute("CREATE INDEX IF NOT EXISTS files_visual_digest ON files(visual_digest) "
                               "WHERE visual_digest IS NOT NULL")
-            if "move_identities" not in {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}:
-                self.conn.execute("ALTER TABLE events ADD COLUMN move_identities TEXT")
+            event_columns = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
+            for column, spec in (("move_identities", "TEXT"), ("reverses_event_id", "INTEGER"),
+                                 ("restored_path", "TEXT")):
+                if column not in event_columns:
+                    self.conn.execute(f"ALTER TABLE events ADD COLUMN {column} {spec}")
+            usage_columns = {r[1] for r in self.conn.execute("PRAGMA table_info(usage)")}
+            for column, spec in (("provider", "TEXT"), ("model", "TEXT"), ("elapsed_ms", "INTEGER")):
+                if column not in usage_columns:
+                    self.conn.execute(f"ALTER TABLE usage ADD COLUMN {column} {spec}")
             existing = tuple(r[1] for r in self.conn.execute("PRAGMA table_info(files_fts)"))
             if existing == FTS_COLUMNS:
                 return
@@ -268,6 +280,12 @@ class DB:
             ).fetchone()
             return dict(row)
 
+    def extraction_issues(self) -> list[dict]:
+        with self.lock:
+            return [dict(row) for row in self.conn.execute(
+                f"SELECT id, path, name, folder, kind FROM files WHERE visual_state=-1 AND {VISUAL_ELIGIBLE} "
+                "ORDER BY name COLLATE NOCASE")]
+
     def to_analyze(self, limit: int, metadata_only: bool = False) -> list[dict]:
         state = "visual_state=0 AND kind='image'" if metadata_only else "visual_state IN (0,2)"
         with self.lock:
@@ -362,6 +380,8 @@ class DB:
             if "poster" in words or "posters" in words:
                 sql += ("lower(coalesce(f.doc_type,'') || ' ' || f.name) NOT LIKE '%poster%' "
                         "AND f.kind<>'image' AND lower(coalesce(f.doc_type,'')) NOT IN ('presentation', 'slides'), ")
+            sql += "f.id NOT IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?), "
+            args.append("{name title origin_name} : (" + " OR ".join(terms) + ")")
             sql += "score LIMIT ?"
         else:
             sql += "coalesce(f.captured_at, datetime(f.mtime, 'unixepoch','localtime')) DESC, f.id LIMIT ?"
@@ -402,6 +422,7 @@ class DB:
                     self.conn.execute("DELETE FROM files WHERE path=? AND id<>?", (dst, row["id"]))
                     self.conn.execute("UPDATE files SET path=?, name=?, folder=? WHERE id=?",
                                       (dst, Path(dst).name, rel_folder(dst), row["id"]))
+            restored_path = None
             if operation["kind"] == "undone":
                 target = moves[0][1]
                 fid = operation["file_id"]
@@ -412,27 +433,36 @@ class DB:
                     signature = ":".join(map(str, steps[0]["identity"]))
                     self.conn.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", ("skip:" + target, signature))
                 self.conn.execute("UPDATE events SET undone=1 WHERE id=?", (operation["undo_event"],))
+                restored_path = target
                 moves = []
             else:
                 fid = self._upsert(moves[-1][1], operation["fields"] | {"inode": steps[-1]["identity"][1]})
             identities = [step["identity"] for step in steps] if moves else []
             cur = self.conn.execute(
-                "INSERT INTO events (ts, kind, file_id, title, message, moves, move_identities) VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO events (ts, kind, file_id, title, message, moves, move_identities, reverses_event_id, "
+                "restored_path) VALUES (?,?,?,?,?,?,?,?,?)",
                 (time.time(), operation["kind"], fid, operation["title"], operation["message"],
-                 json.dumps(moves), json.dumps(identities)))
+                 json.dumps(moves), json.dumps(identities), operation.get("undo_event"), restored_path))
             self.conn.execute("DELETE FROM pending_moves WHERE id=?", (oid,))
             return cur.lastrowid
 
     def events(self, after: int = 0, limit: int = 100) -> list[dict]:
         with self.lock:
             rows = self.conn.execute(
-                "SELECT * FROM events WHERE id>? ORDER BY id DESC LIMIT ?", (after, limit)).fetchall()
+                "SELECT e.*, f.path AS current_path FROM events e LEFT JOIN files f ON f.id=e.file_id "
+                "WHERE e.id>? ORDER BY e.id DESC LIMIT ?", (after, limit)).fetchall()
         out = []
         for r in rows:
             d = dict(r)
             d["moves"] = json.loads(d["moves"] or "[]")
+            current = d.pop("current_path")
+            d["can_undo"] = bool(not d["undone"] and d["moves"] and current == d["moves"][-1][1])
             out.append(d)
         return out
+
+    def last_event_id(self) -> int:
+        with self.lock:
+            return self.conn.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0]
 
     def event(self, eid: int) -> dict | None:
         with self.lock:
@@ -444,17 +474,45 @@ class DB:
         d["move_identities"] = json.loads(d["move_identities"] or "[]")
         return d
 
-    def add_usage(self, purpose: str, tin: int, tout: int, cost: float) -> None:
-        with self.lock:
-            self.conn.execute("INSERT INTO usage VALUES (?,?,?,?,?)", (time.time(), purpose, tin, tout, cost))
-            self.conn.commit()
+    def add_usage(self, purpose: str, tin: int, tout: int, cost: float | None, *,
+                  provider: str, model: str, elapsed_ms: int) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO usage(ts,purpose,input_tokens,output_tokens,cost,provider,model,elapsed_ms) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (time.time(), purpose, tin, tout, cost, provider, model, elapsed_ms))
 
     def usage_totals(self, since: float = 0) -> dict:
         with self.lock:
-            r = self.conn.execute(
-                "SELECT COUNT(*) n, COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o, "
-                "COALESCE(SUM(cost),0) c FROM usage WHERE ts>=?", (since,)).fetchone()
-        return {"calls": r["n"], "input_tokens": r["i"], "output_tokens": r["o"], "cost_usd": round(r["c"], 4)}
+            row = self.conn.execute(
+                "SELECT count(*) calls, COALESCE(sum(input_tokens),0) input_tokens, "
+                "COALESCE(sum(output_tokens),0) output_tokens, COALESCE(sum(cost),0) cost_usd, "
+                "count(*) FILTER (WHERE cost IS NULL) unpriced_calls FROM usage WHERE ts>=?", (since,)).fetchone()
+        return dict(row) | {"cost_usd": round(row["cost_usd"], 6)}
+
+    def usage_breakdown(self) -> list[dict]:
+        with self.lock:
+            return [dict(row) for row in self.conn.execute(
+                "SELECT coalesce(provider,'historical') provider, coalesce(model,'') model, purpose, "
+                "count(*) calls, sum(input_tokens) input_tokens, sum(output_tokens) output_tokens, "
+                "sum(cost) cost_usd, count(*) FILTER (WHERE cost IS NULL) unpriced_calls, "
+                "round(avg(elapsed_ms)) average_ms, count(elapsed_ms) timed_calls "
+                "FROM usage GROUP BY 1,2,3 ORDER BY calls DESC"
+            )]
+
+    def index_workload(self) -> dict:
+        with self.lock:
+            entries = [dict(row) for row in self.conn.execute(
+                f"""SELECT kind, count(*) files, coalesce(sum(size),0) indexed_bytes,
+                    count(*) FILTER (WHERE {DESCRIPTION_ELIGIBLE} AND context_state=0) queued,
+                    count(*) FILTER (WHERE {DESCRIPTION_ELIGIBLE} AND context_state=0
+                        AND kind='image' AND visual_state>=0) image_candidates,
+                    count(*) FILTER (WHERE {VISUAL_ELIGIBLE} AND visual_state IN (0,2)) extraction_queue,
+                    count(*) FILTER (WHERE NOT ({DESCRIPTION_ELIGIBLE})) kept_local
+                FROM files GROUP BY kind ORDER BY files DESC"""
+            )]
+        names = ("files", "indexed_bytes", "queued", "image_candidates", "extraction_queue", "kept_local")
+        return {name: sum(entry[name] for entry in entries) for name in names} | {"by_kind": entries}
 
     def counts(self) -> dict:
         with self.lock:

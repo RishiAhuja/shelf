@@ -1,10 +1,14 @@
 [project]
 name = "shelf"
 version = "0.1.0"
-description = "Add your description here"
+description = "Search and organize downloads on macOS"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.14.0",
-    "mcp>=2.3.0",
+    "httpx2>=2.16.2",
     "pydantic>=2.14.4",
 ]
+
+[dependency-groups]
+mcp = ["mcp>=2.3.0"]
+release = ["pyinstaller==6.20.0"]

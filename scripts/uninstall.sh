@@ -1,9 +1,10 @@
 #!/bin/bash
-# Stop Shelf and remove the app and LaunchAgent. Your files and the index are left alone.
-LABEL="com.rishi.shelf"
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-pkill -f "Shelf.app/Contents/MacOS/Shelf" 2>/dev/null || true
-pkill -f "shelfd run" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
-rm -rf "$HOME/Applications/Shelf.app"
-echo "Removed Shelf. Index and settings remain in ~/Library/Application Support/Shelf."
+# Remove the checkout-backed development install. User files and index are retained.
+set -euo pipefail
+label="com.rishi.shelf"
+app="$HOME/Applications/Shelf.app"
+launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+pkill -u "$(id -u)" -f "^$app/Contents/MacOS/Shelf( |$)" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/$label.plist"
+rm -rf "$app"
+echo "Removed the development build. Index and settings are still in ~/Library/Application Support/Shelf."

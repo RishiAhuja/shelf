@@ -42,7 +42,7 @@ struct FileNote: Codable {
     let note_revision: Int
     let local_only: Bool
     let keep_on_mac: Bool
-    let described_by_claude: Bool
+    let described_by_ai: Bool
 }
 
 struct ShelfEvent: Codable, Identifiable, Hashable {
@@ -54,17 +54,73 @@ struct ShelfEvent: Codable, Identifiable, Hashable {
     let message: String?
     let moves: [[String]]
     let undone: Int
+    let reverses_event_id: Int?
+    let restored_path: String?
+    let can_undo: Bool?
 
     /// Where the file ended up (last move's destination).
     var finalPath: String? { moves.last?.last }
 }
 
+struct SearchFilters: Codable {
+    let kind: String
+    let `extension`: String
+    let country: String
+    let start_date: String
+    let end_date: String
+
+    var labels: [String] {
+        let typeNames = ["image": "Photos", "video": "Videos", "document": "Documents"]
+        let type = `extension`.isEmpty ? (typeNames[kind] ?? kind.capitalized) : `extension`.uppercased()
+        return [type, country, dateLabel].filter { !$0.isEmpty }
+    }
+
+    private var dateLabel: String {
+        guard !start_date.isEmpty else { return "" }
+        let iso = DateFormatter()
+        iso.locale = Locale(identifier: "en_US_POSIX")
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+        iso.dateFormat = "yyyy-MM-dd"
+        guard let start = iso.date(from: start_date), let end = iso.date(from: end_date) else { return start_date }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = iso.timeZone
+        let days = calendar.dateComponents([.day], from: start, to: end).day
+        let display = DateFormatter()
+        display.timeZone = iso.timeZone
+        if start_date.hasSuffix("-01-01"), days == 365 || days == 366 {
+            return String(start_date.prefix(4))
+        }
+        if start_date.hasSuffix("-01"), calendar.date(byAdding: .month, value: 1, to: start) == end {
+            display.setLocalizedDateFormatFromTemplate("yMMM")
+            return display.string(from: start)
+        }
+        display.dateStyle = .medium
+        if days == 1 { return display.string(from: start) }
+        let range = DateIntervalFormatter()
+        range.dateStyle = .medium
+        range.timeStyle = .none
+        range.timeZone = iso.timeZone
+        return range.string(from: start, to: end.addingTimeInterval(-86400))
+    }
+}
+
+struct SearchResponse: Codable {
+    let results: [FileHit]
+    let filters: SearchFilters
+}
+
 struct Pending: Codable, Hashable { let name: String; let seconds_left: Int }
-struct Usage: Codable, Hashable { let calls: Int; let input_tokens: Int; let output_tokens: Int; let cost_usd: Double }
+struct Usage: Codable, Hashable {
+    let calls: Int
+    let input_tokens: Int
+    let output_tokens: Int
+    let cost_usd: Double
+    let unpriced_calls: Int?
+}
 struct Counts: Codable, Hashable { let indexed: Int; let inbox: Int; let summarized: Int }
 
-struct IndexStatus: Codable {
-    struct Visuals: Codable {
+struct IndexStatus: Codable, Equatable {
+    struct Visuals: Codable, Equatable {
         let available: Bool
         let remaining: Int
         let completed: Int
@@ -72,7 +128,7 @@ struct IndexStatus: Codable {
 
         var total: Int { remaining + completed + failed }
     }
-    struct Scan: Codable {
+    struct Scan: Codable, Equatable {
         let state: String
         let checked: Int
         let total: Int
@@ -81,7 +137,7 @@ struct IndexStatus: Codable {
         var active: Bool { state == "waiting" || state == "scanning" }
     }
 
-    struct Descriptions: Codable {
+    struct Descriptions: Codable, Equatable {
         let available: Bool
         let enabled: Bool
         let running: Bool
@@ -101,7 +157,7 @@ struct IndexStatus: Codable {
     let visuals: Visuals?
 }
 
-struct Status: Codable {
+struct Status: Codable, Equatable {
     let version: String
     let paused: Bool
     let grace_minutes: Double
@@ -112,7 +168,12 @@ struct Status: Codable {
     let counts: Counts
     let usage_24h: Usage
     let usage_total: Usage
+    let root: String?
     let index: IndexStatus?
+}
+
+struct Activity: Decodable {
+    let last_event_id: Int
 }
 
 enum APIError: LocalizedError {
@@ -139,6 +200,12 @@ final class API {
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) -> URLRequest {
         var r = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         r.httpMethod = method
+        switch path {
+        case "/api/ask", "/api/ai/benchmark": r.timeoutInterval = 170
+        case "/api/ai/check": r.timeoutInterval = 60
+        case "/api/ai", "/api/ai/disconnect": r.timeoutInterval = 65
+        default: r.timeoutInterval = 12
+        }
         r.setValue(token, forHTTPHeaderField: "X-Shelf-Token")
         if let body {
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)

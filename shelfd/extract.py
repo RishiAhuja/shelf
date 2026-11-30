@@ -1,6 +1,7 @@
 """Pull what a file is about out of it, locally: text, source URL, dates, kind."""
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import re
@@ -9,6 +10,8 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import visual
 
 DOC = {"pdf", "doc", "docx", "rtf", "odt", "pages", "txt", "md", "tex", "bib", "epub", "html", "htm",
        "ppt", "pptx", "key", "odp", "xls", "xlsx", "csv", "tsv", "numbers", "eml", "json", "drawio"}
@@ -99,12 +102,11 @@ def read_text(path: str, ext: str, max_chars: int = 6000) -> tuple[str, int, str
     pages, title = 0, ""
     text = ""
     if ext == "pdf":
-        info = _run(["pdfinfo", path], timeout=20)
-        m = re.search(r"^Pages:\s+(\d+)", info, re.M)
-        pages = int(m.group(1)) if m else 0
-        m = re.search(r"^Title:\s+(.+)$", info, re.M)
-        title = m.group(1).strip() if m else ""
-        text = _run(["pdftotext", "-l", "3", "-q", path, "-"], timeout=60)
+        try:
+            result = json.loads(visual.run(path, "pdf-text"))
+            text, pages, title = result["text"], result["pages"], result["title"]
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            pass  # Password-protected or scanned PDFs can still be indexed by name.
     elif ext in ("doc", "docx", "rtf", "odt", "pages", "html", "htm"):
         text = _run(["textutil", "-convert", "txt", "-stdout", path], timeout=60)
     elif ext in ("pptx", "xlsx"):
@@ -114,7 +116,8 @@ def read_text(path: str, ext: str, max_chars: int = 6000) -> tuple[str, int, str
                                (n.startswith("ppt/slides/slide") or n == "xl/sharedStrings.xml") and n.endswith(".xml"))
                 parts = []
                 for n in names[:12]:
-                    parts.append(_strip_xml(z.read(n).decode("utf-8", "ignore")))
+                    with z.open(n) as member:
+                        parts.append(_strip_xml(member.read(96_000).decode("utf-8", "ignore")))
                     if sum(map(len, parts)) > max_chars:
                         break
                 text = " ".join(parts)

@@ -13,7 +13,7 @@ struct ShelfApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ContentView()
+            ContentView(panel: true)
                 .environmentObject(model)
                 .onAppear { delegate.model = model }
         } label: {
@@ -23,15 +23,23 @@ struct ShelfApp: App {
 
         // The same UI in a normal window (bigger, stays open). Opened from the panel or with --window.
         Window("Shelf", id: "main") {
-            ContentView().environmentObject(model)
+            ContentView(panel: false).environmentObject(model)
         }
         .defaultLaunchBehavior(.suppressed)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 820, height: 600)
+        .windowResizability(.contentMinSize)
+
+        Window("Shelf Settings", id: "settings") {
+            ShelfSettingsView().environmentObject(model)
+        }
+        .defaultSize(width: 570, height: 500)
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
 struct MenuLabel: View {
-    @ObservedObject var model: ShelfModel
+    let model: ShelfModel
     let delegate: AppDelegate
     @Environment(\.openWindow) private var openWindow
 

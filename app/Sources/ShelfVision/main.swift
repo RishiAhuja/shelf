@@ -65,6 +65,23 @@ func inspectImage(_ source: CGImageSource, metadataOnly: Bool) throws -> Analysi
     return result
 }
 
+struct PDFText: Encodable {
+    let text: String
+    let pages: Int
+    let title: String
+}
+
+func embeddedPDFText(_ url: URL) throws -> PDFText {
+    guard let document = PDFDocument(url: url), !document.isLocked else {
+        throw AnalysisError.unreadableFile
+    }
+    let text = (0..<min(document.pageCount, 3)).compactMap { document.page(at: $0)?.string }.joined(separator: "\n")
+    return PDFText(
+        text: String(text.prefix(6000)), pages: document.pageCount,
+        title: document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String ?? ""
+    )
+}
+
 func scanPDF(_ url: URL) throws -> Analysis {
     guard let doc = PDFDocument(url: url), !doc.isLocked, doc.pageCount > 0 else {
         throw AnalysisError.unreadableFile
@@ -103,6 +120,8 @@ do {
     let result: Data
     if args[1] == "pdf" {
         result = try JSONEncoder().encode(scanPDF(url))
+    } else if args[1] == "pdf-text" {
+        result = try JSONEncoder().encode(embeddedPDFText(url))
     } else {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw AnalysisError.unreadableFile }
         if args[1] == "jpeg" {

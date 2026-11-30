@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from shelfd import core, db, filer, taxonomy, visual
+from shelfd import core, db, filer, privacy, search, taxonomy, visual
 from shelfd.config import Settings
 from shelfd.extract import inspect
 from shelfd.rules import Decision
@@ -18,7 +18,7 @@ class ShelfTests(unittest.TestCase):
         self.root = Path(context.enter_context(TemporaryDirectory())).resolve() / "Downloads"
         self.root.mkdir()
         context.enter_context(patch.multiple(db, ROOT=self.root, ensure_dirs=lambda: None))
-        for module in (core, filer, taxonomy):
+        for module in (core, filer, privacy, search, taxonomy):
             context.enter_context(patch.object(module, "ROOT", self.root))
         taxonomy.invalidate()
         context.callback(taxonomy.invalidate)
@@ -64,9 +64,32 @@ class ShelfTests(unittest.TestCase):
             hits = shelf.ask("Trees in Germany photos August 2026")
             self.assertEqual([r["id"] for r in hits], [right])
             self.assertNotIn("IMG_02.jpg", rerank.call_args.args[1])
-        with patch.object(shelf, "_spotlight") as spotlight:
+        with patch.object(shelf.search_engine, "_spotlight") as spotlight:
             self.assertFalse(shelf.search("Germany photos February 2023"))
             spotlight.assert_not_called()
+
+    def test_search_prefers_titles_and_identifies_schedule_text_matches(self):
+        shelf = self.open()
+        for filename, details in (
+            ("lecture.pdf", {"title": "Introduction to UML and design"}),
+            ("timetable.png", {"title": "Course timetable", "visual_text": "UML Tuesday 10:00 " * 20}),
+        ):
+            file = self.root / filename
+            file.touch()
+            shelf.db.upsert(str(file), **details)
+        hits = shelf.search("uml")
+        self.assertEqual([hit["name"] for hit in hits], ["lecture.pdf", "timetable.png"])
+        self.assertEqual(hits[1]["match_detail"], "Schedule text · uml")
+
+    def test_extraction_issue_list_matches_the_failed_count(self):
+        store = self.open().db
+        for filename, kind, state in (("broken.jpg", "image", -1), ("readable.jpg", "image", 1),
+                                      ("queued.pdf", "document", 0)):
+            store.upsert(str(self.root / filename), kind=kind, ext=filename.split(".")[-1], size=1024,
+                         visual_state=state)
+        issues = store.extraction_issues()
+        self.assertEqual([row["name"] for row in issues], ["broken.jpg"])
+        self.assertEqual(len(issues), store.visual_counts()["failed"])
 
     def test_source_domains_and_manual_keep_on_mac(self):
         shelf = self.open()
@@ -122,7 +145,15 @@ class ShelfTests(unittest.TestCase):
         first = shelf.process(str(incoming))
         fid = shelf.db.by_path(first["path"])["id"]
         filed = shelf.approve(fid, "Research", "notes.txt")
-        shelf.undo(filed["event_id"])
+        history = {event["id"]: event for event in shelf.db.events()}
+        self.assertFalse(history[first["event_id"]]["can_undo"])
+        self.assertTrue(history[filed["event_id"]]["can_undo"])
+        undo_approval = shelf.undo(filed["event_id"])
+        event = shelf.db.events()[0]
+        self.assertEqual(shelf.db.last_event_id(), event["id"])
+        self.assertEqual(event["reverses_event_id"], filed["event_id"])
+        self.assertEqual(event["restored_path"], undo_approval["path"])
+        self.assertFalse(event["can_undo"])
         self.assertEqual(shelf.db.get(fid)["status"], "inbox")
         incoming.write_text("another file")
         restored = shelf.undo(first["event_id"])
@@ -164,6 +195,17 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual(reopened.get(ids["identity.jpg"])["sensitive"], 1)
         self.assertEqual(reopened.description_counts()["metadata_only"], 1)
         self.assertFalse(reopened.to_summarize(10, include_images=True))
+
+    def test_paused_scan_indexes_top_level_downloads_without_filing_them(self):
+        shelf = self.open()
+        file = self.root / "current-notes.txt"
+        file.write_text("Synthetic notes about paper manufacturing.")
+        (self.root / "partial.txt.crdownload").write_text("Partial file")
+        shelf.reconcile()
+        self.assertEqual(shelf.search("manufacturing")[0]["path"], str(file))
+        self.assertEqual(shelf.db.counts()["indexed"], 1)
+        self.assertFalse(shelf.db.events())
+        self.assertTrue(file.exists())
 
     def test_rescan_removes_a_missing_top_level_file_from_the_queue(self):
         shelf = self.open()

@@ -30,6 +30,8 @@ def main() -> None:
     c = sub.add_parser("classify", help="show where a file would go, without moving it")
     c.add_argument("path")
     sub.add_parser("status")
+    bench = sub.add_parser("benchmark", help="estimate workload and compare model prices")
+    bench.add_argument("--live", action="store_true", help="send two synthetic requests to the configured provider")
     args = ap.parse_args()
 
     setup_logging(to_file=args.cmd == "run")
@@ -53,6 +55,13 @@ def main() -> None:
     elif args.cmd == "classify":
         d = shelf.decide(inspect(args.path))
         print(json.dumps(d.__dict__, indent=2))
+    elif args.cmd == "benchmark":
+        from .ai.benchmark import run_benchmark
+        from .ai.estimates import estimate
+        from .core import DESCRIPTION_WORKERS
+        report = (run_benchmark(shelf.llm) if args.live
+                  else estimate(shelf.db, shelf.s.ai, DESCRIPTION_WORKERS))
+        print(json.dumps(report, indent=2))
     elif args.cmd == "status":
         print(json.dumps({"counts": shelf.db.counts(), "usage": shelf.db.usage_totals()}, indent=2))
 

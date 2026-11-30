@@ -5,3 +5,5 @@ app/.build/
 .DS_Store
 /downloads-cleanup-log.tsv
 /downloads-duplicates.txt
+
+/dist/

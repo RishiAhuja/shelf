@@ -13,8 +13,8 @@ SKIP_DIRS = {"_old-versions", ".git", "node_modules", ".venv", "venv", "__pycach
              "Notion-Exports", INBOX_NAME}
 MONTH = re.compile(r"^\d{4}-\d{2}$")
 # How deep to describe each top-level area.
-DEPTH = {"Research": 3, "College": 3, "Career": 3, "Work": 2, "Clubs": 3, "Travel": 2, "Personal": 2,
-         "Media": 3, "Design-Assets": 2, "Code": 1, "Summer-Project": 2, "Writing": 2, "Installers": 1}
+DEPTH = {"Research": 3, "College": 3, "Career": 3, "Media": 3, "Code": 1, "Installers": 1}
+PROMPT_LIMIT = 14_000
 
 _cache: tuple[float, list[dict]] | None = None
 _lock = threading.Lock()
@@ -80,9 +80,15 @@ def invalidate() -> None:
 
 def as_prompt_text() -> str:
     private = {name.casefold() for name in PRIVATE_TOP}
-    lines = [f"{f['path']}  ({f['files']} files)" for f in folders()
-             if f["path"].split("/", 1)[0].casefold() not in private]
-    return "\n".join(lines)
+    entries = [folder for folder in folders() if folder["path"].split("/", 1)[0].casefold() not in private]
+    if not entries:
+        return "(No existing folders yet. Leave uncertain files for review.)"
+    # Retain top-level coverage when a large local hierarchy exceeds the model budget.
+    broad_first = sorted(entries, key=lambda item: (item["path"].count("/"), -item["files"]))
+    text = "\n".join(f"{f['path']}  ({f['files']} files)" for f in broad_first)
+    if len(text) > PROMPT_LIMIT:
+        return text[:PROMPT_LIMIT].rsplit("\n", 1)[0]
+    return text
 
 
 def top_levels() -> set[str]:

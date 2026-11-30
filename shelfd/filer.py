@@ -123,5 +123,3 @@ def rel(p: Path | str) -> str:
         return str(Path(p).relative_to(ROOT))
     except ValueError:
         return str(p)
-
-

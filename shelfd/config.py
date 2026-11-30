@@ -15,6 +15,7 @@ LOG_DIR = HOME / "Library" / "Logs" / "Shelf"
 DB_PATH = APP_DIR / "shelf.db"
 TOKEN_PATH = APP_DIR / "token"
 SETTINGS_PATH = APP_DIR / "settings.json"
+DESCRIPTION_SETTING = "background_ai_descriptions"
 
 # Folders at the top of ~/Downloads that hold sorted files. New downloads land
 # next to them; everything else at the top level is treated as incoming.
@@ -24,20 +25,31 @@ INSTALLERS = "Installers"
 # Never send file contents from these top-level folders to a cloud model.
 PRIVATE_TOP = {"Personal"}
 
-# Prices per million tokens for claude-haiku-5-5 (input, output), from the
-# Azure Foundry skill (checked 2026-11-24).
-PRICE_IN, PRICE_OUT = 0.10, 0.50
+@dataclass(frozen=True)
+class AIConfig:
+    provider: str = "local"
+    model: str = ""
+    azure_resource: str = ""
+    azure_group: str = ""
+    azure_auth: str = "key"
+    pricing_model: str = ""
+    input_price: float | None = None
+    output_price: float | None = None
+
+    @property
+    def credential_account(self) -> str:
+        if self.provider == "azure":
+            return f"azure:{self.azure_resource.lower()}"
+        return self.provider
 
 
 @dataclass
 class Settings:
     grace_minutes: float = 5.0          # wait this long after a download finishes before moving it
     confidence_threshold: float = 0.7   # below this the file goes to _Inbox for a decision
-    paused: bool = False
-    llm_enabled: bool = True
-    model: str = "claude-haiku-5-5"
-    azure_resource: str = "example-foundry-resource"
-    azure_group: str = "example-resource-group"
+    paused: bool = True
+    llm_enabled: bool = False
+    ai: AIConfig = field(default_factory=AIConfig)
     port: int = 47321
     scan_seconds: float = 3.0
     reconcile_minutes: float = 15.0
@@ -48,7 +60,7 @@ _lock = threading.Lock()
 
 
 def ensure_dirs() -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
+    APP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -58,10 +70,16 @@ def load_settings() -> Settings:
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text())
-            for k, v in data.items():
-                if hasattr(s, k):
-                    setattr(s, k, v)
-        except (OSError, ValueError):
+            for k in s.__dataclass_fields__:
+                if k != "ai" and k in data:
+                    setattr(s, k, data[k])
+            if isinstance(data.get("ai"), dict):
+                s.ai = AIConfig(**{k: v for k, v in data["ai"].items() if k in AIConfig.__dataclass_fields__})
+            elif data.get("azure_resource") and data.get("azure_group"):
+                s.ai = AIConfig(provider="azure", model=data["model"], azure_resource=data["azure_resource"],
+                                azure_group=data["azure_group"], azure_auth="cli")
+            s.llm_enabled = bool(s.llm_enabled and s.ai.provider != "local")
+        except (KeyError, OSError, TypeError, ValueError):
             pass
     return s
 
@@ -77,7 +95,10 @@ def save_settings(s: Settings) -> None:
 def api_token() -> str:
     """Shared secret the menu bar app sends with every request."""
     ensure_dirs()
-    if not TOKEN_PATH.exists():
-        TOKEN_PATH.write_text(secrets.token_urlsafe(32))
-        os.chmod(TOKEN_PATH, 0o600)
+    with _lock:
+        try:
+            with os.fdopen(os.open(TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+                stream.write(secrets.token_urlsafe(32))
+        except FileExistsError:
+            pass
     return TOKEN_PATH.read_text().strip()

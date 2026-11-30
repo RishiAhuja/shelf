@@ -1,4 +1,4 @@
-"""MCP server so Claude can find files for you: `python -m shelfd.mcp_server` (stdio).
+"""Optional MCP integration for Shelf: `python -m shelfd.mcp_server` (stdio).
 
 It talks to the running Shelf service on 127.0.0.1 with the local token, so it sees the same index the
 menu bar app does. Everything is read-only except approve_inbox_item and undo_filing, which move files
@@ -26,8 +26,8 @@ MOVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint
 server = MCPServer(
     "shelf",
     instructions=(
-        "Shelf indexes every file in the user's ~/Downloads (sorted into Career, College, Research, Travel, "
-        "Work, Personal, Media ... folders) with titles, AI summaries, tags and text. Use search_files for "
+        "Shelf indexes files in the user's ~/Downloads (organized into their local folders) "
+        "with titles, AI summaries, tags and text. Use search_files for "
         "names or exact words and ask_files for descriptive questions ('the paper about X I got last week'). "
         "Give the user the full path of what you find. recent_downloads says where new downloads were filed."
     ),

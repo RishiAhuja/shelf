@@ -1,89 +1,53 @@
-# Shelf
+<p align="center">
+  <img src="app/Icon/icon_1024.png" width="112" height="112" alt="Shelf app icon">
+</p>
 
-Files new downloads automatically and makes everything in `~/Downloads` searchable by meaning.
+<h1 align="center">Shelf</h1>
 
-- **Menu bar app** (`app/`, SwiftUI): Search, Recent (with Undo), Inbox (files it wasn't sure about), Status.
-- **Background service** (`shelfd/`, Python): watches `~/Downloads`, decides where each new file goes, moves
-  and renames it, archives older versions into `_old-versions/`, tags it in Finder, and keeps a search index.
-  The app starts the service and restarts it if it stops; a LaunchAgent keeps the app running from login.
+<p align="center">Search and organize your Downloads from the macOS menu bar.</p>
 
-## How a download is filed
+<p align="center">
+  <a href="#get-shelf">Get Shelf</a> · <a href="#what-you-can-do">Features</a> · <a href="#privacy-and-ai">Privacy and AI</a>
+</p>
 
-1. A new file appears at the top of `~/Downloads`. Shelf waits until the download has finished and then
-   a grace period (5 min by default, so you can open it first). "File waiting downloads now" skips the wait.
-2. It reads the file locally: first pages of text (PDF, Word, slides, sheets), the source URL macOS records,
-   and the capture date. Claude receives source domains for filing.
-3. Shelf uses local rules to recognise IDs, bank/tax/salary documents, health reports and keys by name and
-   content and file them under `Personal/`. Files flagged as sensitive and files in `Personal/` stay out
-   of requests for AI descriptions and candidate ranking.
-   Screenshots, WhatsApp media, camera photos, AI images and installers also use local rules.
-4. Everything else goes to **Claude Haiku 5.5 on the Azure Foundry resource** with the folder tree and
-   possibly related existing files. It returns a folder, a clean name, a summary, tags and a confidence.
-   The Azure key is read from the `az` CLI at run time and kept only in memory.
-5. Confident (≥ 0.7): moved, renamed, tagged in Finder, and a notification says where it went (Open /
-   Show in Finder). Replacing a current document requires matching text and a newer revision number or date
-   in the original filename. The old version moves to `_old-versions/`.
-   Uncertain filing and replacement suggestions go to `~/Downloads/_Inbox` for review.
-6. Every move is logged and can be undone from the Recent tab.
+Maybe you remember the topic of a PDF, the words on a screenshot, or the country where you took a photo. Shelf lets you search Downloads using those clues. It can also file new downloads into folders, with an Inbox for anything that needs your judgment.
 
-## Search
+<p align="center">
+  <img src="docs/images/search.png" width="400" alt="Shelf search results showing why each file matched">
+  <img src="docs/images/status.png" width="400" alt="Shelf Status showing indexing progress and switches for automatic filing and AI descriptions">
+</p>
 
-- Typing runs local full-text search over names, titles, AI summaries, tags, text and source URLs, with exact
-  filename and title matches first among current files. Original download names remain searchable after filing.
-- Return or **Ask AI** searches with your wording and related terms, then ranks promising candidates with
-  folder paths, matched excerpts, tags and dates. Local search results are available when AI finds no match
-  or is unavailable.
-- Search terms such as `Germany photos August 2026` and `PDFs last week` apply explicit file type and date
-  filters. Photo location and date filters use indexed capture metadata. A plain topic query can still
-  find place names written in filenames, folders, and recognized text.
-- Press Down from the search field to select results, Space for Quick Look, or Return to open a selected file.
-  **Details** shows the original name, match evidence, description, and your note. Turn on **Keep on this Mac**
-  there to exclude the file from future Claude requests while keeping it searchable locally.
-- Finder tags and comments are written too, so Spotlight finds files by topic as well.
+## Get Shelf
 
-Use **Add context** on a filed item in Recent or from a search result’s context menu to save a note with
-details you’ll remember later. The note is searchable as soon as it is saved. Shelf prioritizes the next
-Claude description for that file and includes the note with the usual evidence. This refreshes search
-metadata without moving the file. Notes flagged as private are used for local search.
+**The Apple Silicon preview requires macOS 15 or later.** The public download is in preparation. Signed builds will appear on [GitHub Releases](https://github.com/RishiAhuja/shelf/releases). If you have a preview disk image, you can start here.
 
-### Images and scanned PDFs
+1. Open the `.dmg` and drag **Shelf.app** into **Applications**.
+2. Open Shelf from Applications and allow it to access Downloads when macOS asks.
+3. Click the **Shelf** icon in your menu bar and start searching. Shelf indexes Downloads locally. Automatic filing and AI descriptions start off.
 
-Shelf uses Apple Vision on this Mac to recognize text in images and the first three pages of PDFs with little
-embedded text. It also indexes scene labels, original capture dates where available, and countries from embedded
-GPS. Search for `photos` with a place, month, year, or subject. A photo with no GPS can still match a named folder,
-visible text, or a caption. Capture dates can narrow the shortlist without assigning a location to the photo.
+To launch Shelf automatically when you sign in, turn on **Settings → General → Open Shelf at login**.
 
-Image rows show thumbnails and a short description when there is enough visual evidence. The local image index
-and OCR run automatically and show progress in Status. With Claude descriptions enabled, Shelf also sends resized
-copies of eligible images with embedded camera metadata removed. It supplies the indexed country, capture date,
-and relevant OCR as separate search context.
+## What you can do
 
-Shelf can reuse local image analysis for byte-identical copies while giving each copy its own file metadata and notes.
-The offline country lookup uses [Natural Earth 1:110m country boundaries](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/),
-v5.1.2, distributed under its [public-domain terms](https://www.naturalearthdata.com/about/terms-of-use/).
+- **Find a file by what you remember.** Shelf searches filenames, folder names, extracted document text, text recognized in images, and notes you add. Try `UML revision notes` or `Germany photos August 2026`. Photo filters use country and capture date when that metadata is available.
+- **See why a file matched.** Look for clues like **Schedule text** or **Your note** in the results. Open **Details** for the original filename, the description, and a place to add context. Use Quick Look to check a match before opening it.
+- **File new downloads automatically.** Turn on **File new downloads** in **Status** and choose how long Shelf should wait. Review uncertain destinations in **Inbox**. See where files went in **Recent**, with **Undo** for available moves.
+- **Add context a filename can’t capture.** Optional AI descriptions add searchable titles, summaries, and tags. Add a note with a detail you’ll remember, such as which workshop a photo came from. Use **Ask AI** to interpret a longer query and rank possible matches.
+- **Check what’s happening.** **Status** shows indexing and description progress, files that need text extraction review, and a manual rescan. **Settings → Costs & Workload** shows the size of your library, the description queue, and estimated AI usage costs.
 
-## Building the search index
+### Search shortcuts
 
-Shelf scans Downloads locally on startup and periodically while it runs. Status shows scan progress and
-the number of searchable files. **Claude descriptions** enrich eligible files and images with a searchable title,
-summary, and tags. Claude can use a document excerpt or a resized image along with filename and folder context.
-Other formats, including audio and video, can be described from their indexed metadata.
+| Key | Action |
+| --- | --- |
+| ↓ | Select the first result from the search field |
+| Space | Preview the selected file with Quick Look |
+| Return | Open the selected file |
+| ⌘Return | Run Ask AI |
 
-Enable Claude descriptions in Status to include the existing library and automatically enrich new and edited
-files after indexing. Shelf saves each finished result and resumes the queue after a restart. Pause and retry
-are available in Status. Files flagged as private remain searchable locally.
+## Privacy and AI
 
-## Commands
+Local search and text recognition work on your Mac. You can opt into AI under **Settings → AI Provider** with your own API key, which Shelf stores in macOS Keychain. When you use AI, eligible file details such as excerpts, notes, or resized images may be sent to your chosen provider. Turn on **Keep on this Mac** in a file’s Details to exclude it from future AI requests.
 
-```bash
-./scripts/install.sh                  # build the app, install to ~/Applications, start at login
-./scripts/uninstall.sh                # remove app and LaunchAgent (index kept)
-uv run python -m shelfd classify FILE # where would this file go? (doesn't move it)
-uv run python -m shelfd ask "the paper about long context in time series"
-uv run python -m shelfd backfill          # scan existing files locally
-```
+## Background footprint
 
-State: `~/Library/Application Support/Shelf/` (index `shelf.db`, `settings.json`, API token).
-Logs: `~/Library/Logs/Shelf/`. Local API: `127.0.0.1:47321`, token required.
-
-Cost: about $0.0015 per filed download and $0.0003 per document described (Haiku 5.5 list prices).
+With the menu closed, Shelf and its background service used **48 MiB** of memory and averaged **0.54% of one CPU core** in a one-minute local-only test on an Apple M4 with 16 GiB of RAM. An earlier build peaked at **160 MiB** during the first index of 1,012 demo files. [Benchmark results and test conditions](docs/resource-benchmark.md)

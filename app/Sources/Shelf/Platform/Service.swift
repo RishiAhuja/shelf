@@ -9,9 +9,13 @@ final class ServiceSupervisor {
     private var stopping = false
     private(set) var lastExit: String = ""
 
-    var repo: String {
-        Bundle.main.object(forInfoDictionaryKey: "ShelfRepoPath") as? String
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("git/shelf").path
+    private var developmentRepo: URL? {
+        (Bundle.main.object(forInfoDictionaryKey: "ShelfRepoPath") as? String)
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    private var bundledDaemon: URL? {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ShelfRuntime.app/Contents/MacOS/ShelfRuntime")
     }
 
     func start() {
@@ -22,9 +26,19 @@ final class ServiceSupervisor {
     private func launch() {
         guard !stopping else { return }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: repo + "/.venv/bin/python")
-        p.arguments = ["-m", "shelfd", "run"]
-        p.currentDirectoryURL = URL(fileURLWithPath: repo)
+        if let developmentRepo {
+            p.executableURL = developmentRepo.appendingPathComponent(".venv/bin/python")
+            p.arguments = ["-m", "shelfd", "run"]
+            p.currentDirectoryURL = developmentRepo
+        } else {
+            guard let bundledDaemon, FileManager.default.isExecutableFile(atPath: bundledDaemon.path) else {
+                lastExit = "Shelf’s embedded service is missing. Reinstall the app from its disk image."
+                return
+            }
+            p.executableURL = bundledDaemon
+            p.arguments = ["run"]
+            p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        }
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["PYTHONUNBUFFERED"] = "1"
