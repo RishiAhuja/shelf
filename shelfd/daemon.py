@@ -197,6 +197,10 @@ def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str,
                     updated = shelf.set_file_note(int(b["id"]), b["note"], b["revision"])
                     backfill.wake.set()
                     self._send(200, updated)
+                elif u.path == "/api/privacy":
+                    updated = shelf.set_cloud_hold(int(b["id"]), b["enabled"])
+                    backfill.wake.set()
+                    self._send(200, updated)
                 elif u.path == "/api/approve":
                     self._send(200, shelf.approve(int(b["id"]), b.get("folder"), b.get("name")))
                 elif u.path == "/api/undo":

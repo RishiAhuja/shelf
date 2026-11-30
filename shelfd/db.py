@@ -12,7 +12,7 @@ from typing import Any
 from .config import DB_PATH, ROOT, ensure_dirs
 
 DESCRIPTION_ELIGIBLE = """
-    sensitive=0 AND note_private=0 AND kind NOT IN ('key', 'folder')
+    sensitive=0 AND note_private=0 AND keep_on_mac=0 AND kind NOT IN ('key', 'folder')
     AND lower(folder) <> 'personal' AND lower(folder) NOT LIKE 'personal/%'
 """
 
@@ -34,6 +34,7 @@ INDEX_ADDITIONS = VISUAL_COLUMNS | {
     "user_note": "TEXT NOT NULL DEFAULT ''",
     "note_revision": "INTEGER NOT NULL DEFAULT 0",
     "note_private": "INTEGER NOT NULL DEFAULT 0",
+    "keep_on_mac": "INTEGER NOT NULL DEFAULT 0",
 }
 FTS_COLUMNS = ("name", "title", "summary", "tags", "text_excerpt", "folder", "source_url",
                "origin_name", "visual_text", "visual_context", "visual_caption", "user_note")
@@ -277,7 +278,7 @@ class DB:
     def finish_description(self, row: dict, **fields: Any) -> bool:
         """Ignore an answer if the file was moved, replaced, or changed while it was in flight."""
         signature = ("id", "path", "inode", "size", "mtime", "text_excerpt", "visual_text", "visual_state",
-                     "sensitive", "context_state", "note_revision")
+                     "sensitive", "context_state", "note_revision", "keep_on_mac")
         return self._finish_if_current(row, signature, fields)
 
     def _finish_if_current(self, row: dict, signature: tuple[str, ...], fields: dict) -> bool:
@@ -307,7 +308,7 @@ class DB:
         if not title or len(title) < 6:
             return []
         with self.lock:
-            public = "AND sensitive=0 " if public_only else ""
+            public = "AND sensitive=0 AND note_private=0 AND keep_on_mac=0 " if public_only else ""
             return [dict(r) for r in self.conn.execute(
                 "SELECT * FROM files WHERE lower(title)=lower(?) AND instr('/' || folder || '/', '/_old-versions/')=0 "
                 f"{public}ORDER BY mtime DESC LIMIT ?", (title, limit))]
@@ -322,7 +323,7 @@ class DB:
             words = [w for w in words if w not in IMAGE_TERMS or w in {"screenshot", "screenshots"}]
         if not words:
             with self.lock:
-                public = "AND sensitive=0 AND note_private=0 " if public_only else ""
+                public = "AND sensitive=0 AND note_private=0 AND keep_on_mac=0 " if public_only else ""
                 return [dict(r) for r in self.conn.execute(
                     f"SELECT * FROM files WHERE kind='image' {public}ORDER BY coalesce(captured_at, "
                     "datetime(mtime, 'unixepoch')) DESC LIMIT ?", (limit,))]
@@ -340,7 +341,7 @@ class DB:
         if exclude_old:
             sql += "AND instr('/' || f.folder || '/', '/_old-versions/')=0 "
         if public_only:
-            sql += "AND f.sensitive=0 AND f.note_private=0 "
+            sql += "AND f.sensitive=0 AND f.note_private=0 AND f.keep_on_mac=0 "
         if images_only:
             sql += "AND f.kind='image' "
         args: list[Any] = [" OR ".join(terms)]

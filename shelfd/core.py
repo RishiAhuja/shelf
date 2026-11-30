@@ -33,7 +33,7 @@ def private_path(path: Path) -> bool:
 
 
 def cloud_candidate(row: dict) -> bool:
-    if row["sensitive"] or row.get("note_private"):
+    if row["sensitive"] or row.get("note_private") or row.get("keep_on_mac"):
         return False
     try:
         path = Path(row["path"])
@@ -53,13 +53,21 @@ def file_signature(path: str | Path) -> tuple[int, int, float] | None:
     return None
 
 
+def source_domain(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        return (parsed.hostname or "") if parsed.scheme in ("http", "https") else ""
+    except ValueError:
+        return ""
+
+
 def file_block(info: Info, text_chars: int = 3500) -> str:
     lines = [f"name: {info.name}", f"kind: {info.kind}", f"size: {info.size // 1024} KB",
              f"date: {info.content_date}"]
-    if info.source_url:
-        lines.append(f"downloaded from: {info.source_url[:300]}")
-    if info.referrer:
-        lines.append(f"page: {info.referrer[:300]}")
+    if domain := source_domain(info.source_url):
+        lines.append(f"download source domain: {domain}")
+    if domain := source_domain(info.referrer):
+        lines.append(f"referring page domain: {domain}")
     if info.pages:
         lines.append(f"pages: {info.pages}")
     if info.title_meta:
@@ -129,6 +137,11 @@ class Shelf:
         m = media_decision(info)
         if m:
             return m
+        existing = self.db.by_path(info.path)
+        if existing and (existing["keep_on_mac"] or existing["note_private"] or existing["sensitive"]):
+            return Decision(folder="", filename=info.name, reason="Review locally")
+        if private_search_context(info, rel_folder(info.path)):
+            return Decision(folder="", filename=info.name, reason="Review this potentially private file locally", source="private")
         if not self.s.llm_enabled:
             return Decision(folder="", filename=info.name, confidence=0, reason="AI filing is turned off")
         c = self.llm.classify(file_block(info), taxonomy.as_prompt_text(), self.related(info))
@@ -281,10 +294,19 @@ class Shelf:
     def _public_note(row: dict) -> dict:
         return {key: row[key] for key in ("id", "name", "title", "summary", "user_note", "note_revision")} | {
             "local_only": not cloud_candidate(row) or row["kind"] == "key",
+            "keep_on_mac": bool(row["keep_on_mac"]),
         }
 
     def file_note(self, fid: int) -> dict:
         return self._public_note(self._note_file(fid))
+
+    def set_cloud_hold(self, fid: int, enabled: bool) -> dict:
+        if not isinstance(enabled, bool):
+            raise ValueError("Provide a true or false local-only setting")
+        with self.filesystem_lock, self.db.lock:
+            row = self._note_file(fid)
+            self.db.update(fid, keep_on_mac=int(enabled))
+            return self._public_note(row | {"keep_on_mac": int(enabled)})
 
     def set_file_note(self, fid: int, note: str, revision: int) -> dict:
         if not isinstance(note, str) or not isinstance(revision, int):
@@ -404,10 +426,7 @@ class Shelf:
         if private_search_context(info, row["folder"]):
             self.db.finish_description(row, sensitive=1)
             return 0
-        try:
-            source = urlsplit(row["source_url"] or "").hostname or ""
-        except ValueError:
-            source = ""
+        source = source_domain(row["source_url"] or "")
         jpeg = None
         if row["kind"] == "image" and row["visual_state"] == 1:
             try:
