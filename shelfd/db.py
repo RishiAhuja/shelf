@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DB_PATH, ROOT, ensure_dirs
+from .search_filters import SearchFilters, parse_search
 
 DESCRIPTION_ELIGIBLE = """
     sensitive=0 AND note_private=0 AND keep_on_mac=0 AND kind NOT IN ('key', 'folder')
@@ -38,8 +39,6 @@ INDEX_ADDITIONS = VISUAL_COLUMNS | {
 }
 FTS_COLUMNS = ("name", "title", "summary", "tags", "text_excerpt", "folder", "source_url",
                "origin_name", "visual_text", "visual_context", "visual_caption", "user_note")
-IMAGE_TERMS = {"image", "images", "photo", "photos", "photograph", "photographs", "picture", "pictures",
-               "screenshot", "screenshots"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -299,11 +298,6 @@ class DB:
         words = [w for w in words if w not in stop] or words
         return list(dict.fromkeys(words))[:24]
 
-    @staticmethod
-    def image_query(text: str) -> bool:
-        words = set(DB.search_words(text))
-        return bool(words & IMAGE_TERMS and not words & {"paper", "pdf", "report", "document", "slides"})
-
     def same_title(self, title: str, limit: int = 5, public_only: bool = False) -> list[dict]:
         if not title or len(title) < 6:
             return []
@@ -314,48 +308,52 @@ class DB:
                 f"{public}ORDER BY mtime DESC LIMIT ?", (title, limit))]
 
     def search(self, text: str, limit: int = 30, folder_hint: str = "", exclude_old: bool = False,
-               public_only: bool = False, images_only: bool | None = None) -> list[dict]:
-        words = self.search_words(text)
-        if not words:
+               public_only: bool = False, filters: SearchFilters | None = None) -> list[dict]:
+        filters = parse_search(text) if filters is None else filters
+        words = self.search_words(filters.text)
+        if not words and not filters.active:
             return []
-        images_only = self.image_query(text) if images_only is None else images_only
-        if images_only:
-            words = [w for w in words if w not in IMAGE_TERMS or w in {"screenshot", "screenshots"}]
-        if not words:
-            with self.lock:
-                public = "AND sensitive=0 AND note_private=0 AND keep_on_mac=0 " if public_only else ""
-                return [dict(r) for r in self.conn.execute(
-                    f"SELECT * FROM files WHERE kind='image' {public}ORDER BY coalesce(captured_at, "
-                    "datetime(mtime, 'unixepoch')) DESC LIMIT ?", (limit,))]
         terms = [f'"{word}"*' for word in words]
-        excerpt = "snippet(files_fts, 4, '', '', ' … ', 24)"
-        if not public_only:
-            excerpt = ("CASE WHEN length(coalesce(f.text_excerpt,'')) <= 80 AND length(f.visual_text)>0 "
-                       f"THEN snippet(files_fts, 8, '', '', ' … ', 24) ELSE {excerpt} END")
-        sql = (
-            "SELECT f.*, bm25(files_fts, 6.0, 5.0, 3.0, 4.0, 1.0, 2.0, 1.0, 6.0, 2.0, 4.0, 2.0, 8.0) AS score, "
-            f"{excerpt} AS excerpt "
-            "FROM files_fts JOIN files f ON f.id = files_fts.rowid "
-            "WHERE files_fts MATCH ? "
-        )
+        args: list[Any] = []
+        if terms:
+            excerpt = "snippet(files_fts, 4, '', '', ' … ', 24)"
+            if not public_only:
+                excerpt = ("CASE WHEN length(coalesce(f.text_excerpt,'')) <= 80 AND length(f.visual_text)>0 "
+                           f"THEN snippet(files_fts, 8, '', '', ' … ', 24) ELSE {excerpt} END")
+            sql = (
+                "SELECT f.*, bm25(files_fts, 6.0, 5.0, 3.0, 4.0, 1.0, 2.0, 1.0, 6.0, 2.0, 4.0, 2.0, 8.0) AS score, "
+                f"{excerpt} AS excerpt FROM files_fts JOIN files f ON f.id = files_fts.rowid WHERE files_fts MATCH ? "
+            )
+            args.append(" OR ".join(terms))
+        else:
+            sql = "SELECT f.* FROM files f WHERE 1=1 "
         if exclude_old:
             sql += "AND instr('/' || f.folder || '/', '/_old-versions/')=0 "
         if public_only:
             sql += "AND f.sensitive=0 AND f.note_private=0 AND f.keep_on_mac=0 "
-        if images_only:
-            sql += "AND f.kind='image' "
-        args: list[Any] = [" OR ".join(terms)]
+        for column, value in (("kind", filters.kind), ("ext", filters.extension), ("country", filters.country)):
+            if value:
+                sql += f"AND f.{column}=? "
+                args.append(value)
+        if filters.start_date:
+            date_field = ("substr(f.captured_at,1,10)" if filters.kind == "image" else
+                          "coalesce(substr(f.captured_at,1,10), date(f.mtime,'unixepoch','localtime'))")
+            sql += f"AND {date_field} >= ? AND {date_field} < ? "
+            args.extend((filters.start_date, filters.end_date))
         if folder_hint:
             sql += "AND f.folder LIKE ? "
             args.append(f"%{folder_hint}%")
-        sql += ("ORDER BY instr('/' || f.folder || '/', '/_old-versions/') > 0, "
-                "CASE WHEN lower(?) IN (lower(f.name), lower(f.title), lower(f.origin_name)) THEN 0 ELSE 1 END, "
-                "f.id NOT IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?), ")
-        args.extend((text.strip(), " AND ".join(terms)))
-        if "poster" in words or "posters" in words:
-            sql += ("lower(coalesce(f.doc_type,'') || ' ' || f.name) NOT LIKE '%poster%' "
-                    "AND f.kind<>'image' AND lower(coalesce(f.doc_type,'')) NOT IN ('presentation', 'slides'), ")
-        sql += "score LIMIT ?"
+        sql += "ORDER BY instr('/' || f.folder || '/', '/_old-versions/') > 0, "
+        if terms:
+            sql += ("CASE WHEN lower(?) IN (lower(f.name), lower(f.title), lower(f.origin_name)) THEN 0 ELSE 1 END, "
+                    "f.id NOT IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?), ")
+            args.extend((text.strip(), " AND ".join(terms)))
+            if "poster" in words or "posters" in words:
+                sql += ("lower(coalesce(f.doc_type,'') || ' ' || f.name) NOT LIKE '%poster%' "
+                        "AND f.kind<>'image' AND lower(coalesce(f.doc_type,'')) NOT IN ('presentation', 'slides'), ")
+            sql += "score LIMIT ?"
+        else:
+            sql += "coalesce(f.captured_at, datetime(f.mtime, 'unixepoch','localtime')) DESC, f.id LIMIT ?"
         args.append(limit)
         with self.lock:
             try:

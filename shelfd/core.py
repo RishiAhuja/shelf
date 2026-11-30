@@ -11,15 +11,17 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import filer, taxonomy, versions, visual
 from .config import INBOX_NAME, PRIVATE_TOP, ROOT, Settings
 from .db import DB, VISUAL_COLUMNS, rel_folder
-from .extract import IMAGE, Info, inspect
+from .extract import Info, inspect
 from .llm import LLM, LLMUnavailable
 from .rules import Decision, media_decision, private_category, private_decision, private_search_context
+from .search_filters import SearchFilters, parse_search
 
 log = logging.getLogger("shelf.core")
 
@@ -97,9 +99,9 @@ class Shelf:
     def best_version_match(self, info: Info) -> tuple[str, float]:
         """The existing current file whose text is closest to the new one (same extension)."""
         best, score = "", 0.0
+        probe = " ".join(filter(None, [info.title_meta, info.text[:300]]))
         cands = self.db.same_title(info.title_meta, public_only=True) + self.db.search(
-            " ".join(filter(None, [info.title_meta, info.text[:300]])), limit=12,
-            exclude_old=True, public_only=True)
+            probe, limit=12, exclude_old=True, public_only=True, filters=SearchFilters(probe))
         for r in cands:
             if r["path"] == info.path or (r["ext"] or "") != info.ext or not cloud_candidate(r):
                 continue
@@ -114,7 +116,7 @@ class Shelf:
         probe = " ".join(filter(None, [info.title_meta, re.sub(r"[_\-\.]", " ", Path(info.name).stem),
                                        info.text[:200]]))
         rows = self.db.same_title(info.title_meta, public_only=True) + self.db.search(
-            probe, limit=12, exclude_old=True, public_only=True)
+            probe, limit=12, exclude_old=True, public_only=True, filters=SearchFilters(probe))
         seen: set[str] = set()
         uniq = []
         for r in rows:
@@ -525,11 +527,10 @@ class Shelf:
                {"exists": os.path.exists(r["path"]), "why": r.get("why", "")}
 
     def search(self, q: str, limit: int = 30) -> list[dict]:
-        rows = self.db.search(q, limit=limit)
-        if not rows:  # fall back to Spotlight for files outside the index
+        filters = parse_search(q)
+        rows = self.db.search(q, limit=limit, filters=filters)
+        if not rows and not filters.active:
             rows = self._spotlight(q, limit)
-            if self.db.image_query(q):
-                rows = [r for r in rows if Path(r["path"]).suffix.lower().lstrip(".") in IMAGE]
         return [self._public(r) for r in rows if os.path.exists(r["path"])]
 
     def _spotlight(self, q: str, limit: int) -> list[dict]:
@@ -543,17 +544,18 @@ class Shelf:
     def ask(self, question: str) -> list[dict]:
         if not question.strip():
             return []
-        if not self.s.llm_enabled:
+        filters = parse_search(question)
+        if not self.s.llm_enabled or not filters.text:
             return self.search(question, 15)
         try:
-            images = self.db.image_query(question)
             plan = self.llm.plan(question)
             keywords = " ".join(plan.keywords)
-            rows = self.db.search(question, limit=8, public_only=True, images_only=images)
+            expanded = replace(filters, text=keywords)
+            rows = self.db.search(question, limit=8, public_only=True, filters=filters)
             if plan.folder_hint:
                 rows += self.db.search(keywords, limit=8, folder_hint=plan.folder_hint, public_only=True,
-                                       images_only=images)
-            rows += self.db.search(keywords, limit=18, public_only=True, images_only=images)
+                                       filters=expanded)
+            rows += self.db.search(keywords, limit=18, public_only=True, filters=expanded)
             candidates = {r["id"]: r for r in rows if cloud_candidate(r)}
             candidates = dict(list(candidates.items())[:24])
             if candidates:
