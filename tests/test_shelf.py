@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from shelfd import core, db, filer, taxonomy, visual
 from shelfd.config import Settings
+from shelfd.extract import inspect
 from shelfd.rules import Decision
 
 
@@ -39,11 +40,79 @@ class ShelfTests(unittest.TestCase):
         country = visual.country_at(53.0793, 8.8017)
         self.assertEqual(country, "Germany")
         self.assertEqual(visual.country_at(28.6139, 77.2090), "India")
-        store.upsert(str(self.root / "IMG_001.jpg"), kind="image", visual_state=1,
-                     visual_context=country + " August 2026", visual_text="DoubtBench IndoML Poster")
+        store.upsert(str(self.root / "IMG_001.jpg"), kind="image", visual_state=1, country=country,
+                     captured_at="2026-08-17T13:38:00", visual_context=country + " August 2026",
+                     visual_text="DoubtBench IndoML Poster")
         store.upsert(str(self.root / "Germany-Report.pdf"), kind="document", summary="Germany August 2026")
         self.assertEqual([r["name"] for r in store.search("Germany photos August 2026")], ["IMG_001.jpg"])
         self.assertEqual(store.search("DoubtBench poster IndoML")[0]["name"], "IMG_001.jpg")
+        store.upsert(str(self.root / "IMG_002.jpg"), kind="image", country="India", captured_at="2023-02-08T13:45:00",
+                     visual_context="India February 2023")
+        self.assertFalse(store.search("Germany photos February 2023"))
+
+    def test_filtered_search_stays_constrained_after_the_ai_query_expands(self):
+        shelf = self.open()
+        shelf.s.llm_enabled = True
+        for name, country in (("IMG_01.jpg", "Germany"), ("IMG_02.jpg", "India")):
+            path = self.root / name
+            path.write_bytes(b"image fixture")
+            shelf.db.upsert(str(path), kind="image", country=country, captured_at="2026-08-01T10:00:00",
+                            visual_caption="Trees beside the river", mtime=path.stat().st_mtime)
+        right = shelf.db.by_path(str(self.root / "IMG_01.jpg"))["id"]
+        with patch.object(shelf.llm, "plan", return_value=SimpleNamespace(keywords=["trees", "river"], folder_hint="")), \
+             patch.object(shelf.llm, "rerank", return_value=SimpleNamespace(results=[SimpleNamespace(id=right, why="Tree line")])) as rerank:
+            hits = shelf.ask("Trees in Germany photos August 2026")
+            self.assertEqual([r["id"] for r in hits], [right])
+            self.assertNotIn("IMG_02.jpg", rerank.call_args.args[1])
+        with patch.object(shelf, "_spotlight") as spotlight:
+            self.assertFalse(shelf.search("Germany photos February 2023"))
+            spotlight.assert_not_called()
+
+    def test_source_domains_and_manual_keep_on_mac(self):
+        shelf = self.open()
+        shelf.s.llm_enabled = True
+        path = self.root / "reference.txt"
+        path.write_text("Discovery notes from a technical project.")
+        shelf.index_path(str(path))
+        row = shelf.db.by_path(str(path))
+        info = inspect(str(path))
+        info.source_url = "https://user:secret@example.org/signed/path?sig=secret#fragment"
+        info.referrer = "https://example.net/project?token=secret"
+        block = core.file_block(info)
+        self.assertIn("example.org", block)
+        self.assertIn("example.net", block)
+        self.assertNotIn("secret", block)
+        self.assertNotIn("signed/path", block)
+
+        result = shelf.set_cloud_hold(row["id"], True)
+        self.assertTrue(result["local_only"])
+        self.assertTrue(shelf.search("reference.txt"))
+        self.assertFalse(shelf.db.search("reference.txt", public_only=True))
+        self.assertFalse(shelf.db.to_summarize(1))
+        self.assertFalse(shelf.db.finish_description(row, context_state=1))
+        with patch.object(shelf.llm, "classify") as classify:
+            shelf.decide(info)
+            classify.assert_not_called()
+        self.assertTrue(self.open().file_note(row["id"])["keep_on_mac"])
+        shelf.set_cloud_hold(row["id"], False)
+        self.assertEqual(shelf.db.to_summarize(1)[0]["id"], row["id"])
+
+    def test_image_copies_reuse_ocr_and_keep_per_file_date_fallback(self):
+        shelf = self.open()
+        for name in ("IMG_20260817.jpg", "IMG_20260818.jpg"):
+            path = self.root / name
+            path.write_bytes(b"identical synthetic photo bytes")
+            shelf.index_path(str(path))
+        normalized = {"text": "Welcome to the workshop", "labels": ["sign"], "country": ""}
+        with patch.object(visual, "read_visuals", return_value=normalized) as analyzer:
+            for row in shelf.db.to_analyze(10):
+                shelf.analyze_visual(row)
+            analyzer.assert_called_once()
+        first = shelf.db.by_path(str(self.root / "IMG_20260817.jpg"))
+        second = shelf.db.by_path(str(self.root / "IMG_20260818.jpg"))
+        self.assertEqual(first["visual_digest"], second["visual_digest"])
+        self.assertEqual(first["visual_text"], second["visual_text"])
+        self.assertNotEqual(first["captured_at"], second["captured_at"])
 
     def test_undo_approval_restores_inbox_and_uses_actual_path_on_collision(self):
         shelf = self.open()
@@ -148,13 +217,16 @@ class ShelfTests(unittest.TestCase):
 
     def test_recovers_after_archiving_but_before_filing_new_version(self):
         shelf = self.open()
-        old = self.root / "Research/Paper.txt"
+        old = self.root / "Research/Paper-v1.txt"
         old.parent.mkdir()
-        old.write_text("first version")
+        shared = ("The benchmark evaluates neural language models for reliable scientific classification under "
+                  "controlled experimental conditions using repeated measurements, public reference datasets, "
+                  "frozen checkpoints, synthetic adversarial examples, and randomly selected baselines.")
+        old.write_text(shared + " Initial table.")
         shelf.index_path(str(old))
-        incoming = self.root / "new.txt"
-        incoming.write_text("second version")
-        decision = Decision(folder="Research", filename="Paper.txt", previous_version="Research/Paper.txt", confidence=1)
+        incoming = self.root / "Paper-v2.txt"
+        incoming.write_text(shared + " Updated appendix.")
+        decision = Decision(folder="Research", filename="Paper-v2.txt", previous_version="Research/Paper-v1.txt", confidence=1)
         apply = filer.apply_moves
 
         def interrupt(steps):
@@ -169,7 +241,22 @@ class ShelfTests(unittest.TestCase):
         reopened = self.open()
         self.assertEqual(reopened.recover_moves(), "")
         self.assertFalse(reopened.db.pending_moves())
-        self.assertEqual(old.read_text(), "second version")
+        self.assertEqual((old.parent / "Paper-v2.txt").read_text(), shared + " Updated appendix.")
         reopened.undo(reopened.db.events(limit=1)[0]["id"])
-        self.assertEqual(old.read_text(), "first version")
-        self.assertEqual(incoming.read_text(), "second version")
+        self.assertEqual(old.read_text(), shared + " Initial table.")
+        self.assertEqual(incoming.read_text(), shared + " Updated appendix.")
+
+    def test_unsure_replacement_goes_to_inbox_and_preserves_current_file(self):
+        shelf = self.open()
+        current = self.root / "Research/Draft-v3.txt"
+        current.parent.mkdir()
+        current.write_text("This is the current manuscript.")
+        shelf.index_path(str(current))
+        earlier = self.root / "Draft-v1.txt"
+        earlier.write_text("Older different text from the initial proposal.")
+        proposed = Decision(folder="Research", filename=current.name, previous_version="Research/Draft-v3.txt", confidence=1)
+        with patch.object(shelf, "decide", return_value=proposed):
+            result = shelf.process(str(earlier))
+        self.assertEqual(result["folder"], "_Inbox")
+        self.assertEqual(current.read_text(), "This is the current manuscript.")
+        self.assertFalse((current.parent / "_old-versions").exists())

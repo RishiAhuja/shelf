@@ -12,7 +12,7 @@ Files new downloads automatically and makes everything in `~/Downloads` searchab
 1. A new file appears at the top of `~/Downloads`. Shelf waits until the download has finished and then
    a grace period (5 min by default, so you can open it first). "File waiting downloads now" skips the wait.
 2. It reads the file locally: first pages of text (PDF, Word, slides, sheets), the source URL macOS records,
-   and the capture date.
+   and the capture date. Claude receives source domains for filing.
 3. Shelf uses local rules to recognise IDs, bank/tax/salary documents, health reports and keys by name and
    content and file them under `Personal/`. Files flagged as sensitive and files in `Personal/` stay out
    of requests for AI descriptions and candidate ranking.
@@ -21,8 +21,9 @@ Files new downloads automatically and makes everything in `~/Downloads` searchab
    possibly related existing files. It returns a folder, a clean name, a summary, tags and a confidence.
    The Azure key is read from the `az` CLI at run time and kept only in memory.
 5. Confident (≥ 0.7): moved, renamed, tagged in Finder, and a notification says where it went (Open /
-   Show in Finder). If it is a newer version of an existing file, the old one moves to `_old-versions/`.
-   Not confident: moved to `~/Downloads/_Inbox` with a suggestion; approve or change it in the Inbox tab.
+   Show in Finder). Replacing a current document requires matching text and a newer revision number or date
+   in the original filename. The old version moves to `_old-versions/`.
+   Uncertain filing and replacement suggestions go to `~/Downloads/_Inbox` for review.
 6. Every move is logged and can be undone from the Recent tab.
 
 ## Search
@@ -32,6 +33,12 @@ Files new downloads automatically and makes everything in `~/Downloads` searchab
 - Return or **Ask AI** searches with your wording and related terms, then ranks promising candidates with
   folder paths, matched excerpts, tags and dates. Local search results are available when AI finds no match
   or is unavailable.
+- Search terms such as `Germany photos August 2026` and `PDFs last week` apply explicit file type and date
+  filters. Photo location and date filters use indexed capture metadata. A plain topic query can still
+  find place names written in filenames, folders, and recognized text.
+- Press Down from the search field to select results, Space for Quick Look, or Return to open a selected file.
+  **Details** shows the original name, match evidence, description, and your note. Turn on **Keep on this Mac**
+  there to exclude the file from future Claude requests while keeping it searchable locally.
 - Finder tags and comments are written too, so Spotlight finds files by topic as well.
 
 Use **Add context** on a filed item in Recent or from a search result’s context menu to save a note with
@@ -51,6 +58,7 @@ and OCR run automatically and show progress in Status. With Claude descriptions 
 copies of eligible images with embedded camera metadata removed. It supplies the indexed country, capture date,
 and relevant OCR as separate search context.
 
+Shelf can reuse local image analysis for byte-identical copies while giving each copy its own file metadata and notes.
 The offline country lookup uses [Natural Earth 1:110m country boundaries](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/),
 v5.1.2, distributed under its [public-domain terms](https://www.naturalearthdata.com/about/terms-of-use/).
 

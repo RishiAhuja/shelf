@@ -44,6 +44,12 @@ def country_names() -> dict[str, str]:
     return names
 
 
+@lru_cache(maxsize=1)
+def country_pattern() -> re.Pattern:
+    names = sorted(country_names(), key=len, reverse=True)
+    return re.compile(r"(?<![\w.\-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w.\-])", re.I)
+
+
 def month_window(year: int, month: int) -> tuple[date, date]:
     start = date(year, month, 1)
     end = start + timedelta(days=calendar.monthrange(year, month)[1])
@@ -98,13 +104,9 @@ def parse_search(query: str, today: date | None = None) -> SearchFilters:
     if terms:
         text = re.sub(r"(?<![\w.\-])(?:" + "|".join(sorted(terms)) + r")(?![\w.\-])", " ", text, flags=re.I)
     media = kind in ("image", "video")
-    if media:
-        names = country_names()
-        for term in sorted(names, key=len, reverse=True):
-            if match := re.search(rf"(?<![\w.\-]){re.escape(term)}(?![\w.\-])", text, re.I):
-                country = names[term]
-                text = text[:match.start()] + " " + text[match.end():]
-                break
+    if kind == "image" and (match := country_pattern().search(text)):
+        country = country_names()[match[0].casefold()]
+        text = text[:match.start()] + " " + text[match.end():]
     match, bounds = date_window(text, media, today or date.today())
     if match and bounds:
         text = text[:match.start()] + " " + text[match.end():]

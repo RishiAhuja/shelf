@@ -176,8 +176,12 @@ class Shelf:
         evidence = max(row["text_excerpt"] or "", row["visual_text"] or "", key=len)
         if self.similarity(info.text, evidence) < 0.8:
             return None
-        if info.size == row["size"] and filer.file_digest(Path(info.path)) == filer.file_digest(previous):
-            return None
+        if info.size == row["size"]:
+            try:
+                if filer.file_digest(Path(info.path)) == filer.file_digest(previous):
+                    return None
+            except OSError:
+                return None
         return previous
 
     def _valid_folder(self, folder: str) -> str:
@@ -222,7 +226,9 @@ class Shelf:
         target = ROOT / folder / name
         if previous:
             pairs.append((previous, filer.archive_destination(previous)))
-            target = previous
+            target = previous.parent / name
+            if target == previous and versions.clearly_newer(info.name, previous.name):
+                target = previous.parent / filer.clean_name(info.name, info.ext)
         steps = filer.plan_moves(pairs + [(p, target)])
         new = Path(steps[-1]["destination"])
         where = filer.rel(new.parent)
