@@ -59,9 +59,15 @@ struct ContentView: View {
 // MARK: - Search
 
 struct SearchView: View {
+    private enum Focus { case field, results }
+
     @EnvironmentObject var m: ShelfModel
     let editContext: (Int) -> Void
-    @FocusState private var focused: Bool
+    @FocusState private var focus: Focus?
+    @State private var selection: String?
+    @State private var previewURL: URL?
+
+    private var selected: FileHit? { m.results.first { $0.uid == selection } }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -69,9 +75,15 @@ struct SearchView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Find a download", text: $m.query)
                     .textFieldStyle(.plain)
-                    .focused($focused)
+                    .focused($focus, equals: .field)
                     .onChange(of: m.query) { _, _ in m.queryChanged() }
                     .onSubmit { m.ask() }
+                    .onKeyPress(.downArrow) {
+                        guard let first = m.results.first else { return .ignored }
+                        selection = first.uid
+                        focus = .results
+                        return .handled
+                    }
                 if m.searching { ProgressView().controlSize(.small) }
                 Button { m.ask() } label: { Label("Ask AI", systemImage: "sparkle.magnifyingglass") }
                     .disabled(m.query.trimmingCharacters(in: .whitespaces).isEmpty || m.searching
@@ -95,16 +107,42 @@ struct SearchView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
                 }
-                List {
-                    ForEach(m.results, id: \.uid) { f in FileRow(f: f, editContext: editContext) }
+                List(selection: $selection) {
+                    ForEach(m.results, id: \.uid) { f in
+                        FileRow(f: f, editContext: editContext) { previewURL = URL(fileURLWithPath: f.path) }
+                            .tag(f.uid)
+                    }
                     if !m.asked && m.results.count >= m.searchLimit {
                         Button("Show more results") { m.showMoreResults() }
                     }
                 }
                 .listStyle(.plain)
+                .focused($focus, equals: .results)
+                .onKeyPress(.space) {
+                    guard let selected else { return .ignored }
+                    previewURL = URL(fileURLWithPath: selected.path)
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    guard let selected else { return .ignored }
+                    m.open(selected.path)
+                    return .handled
+                }
+                if let selected {
+                    HStack {
+                        Button("Quick Look") { previewURL = URL(fileURLWithPath: selected.path) }
+                        if selected.id > 0 {
+                            Button("Details") { editContext(selected.id) }
+                        }
+                        Spacer()
+                    }
+                    .controlSize(.small)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+                }
             }
         }
-        .onAppear { focused = true }
+        .shelfQuickLook($previewURL)
+        .onAppear { focus = .field }
     }
 }
 
@@ -112,6 +150,7 @@ struct FileRow: View {
     @EnvironmentObject var m: ShelfModel
     let f: FileHit
     let editContext: (Int) -> Void
+    let quickLook: () -> Void
     @State private var preview: NSImage?
 
     var body: some View {
@@ -131,9 +170,10 @@ struct FileRow: View {
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 1) { m.open(f.path) }
+        .onTapGesture(count: 2) { m.open(f.path) }
         .contextMenu {
             Button("Open") { m.open(f.path) }
+            Button("Quick Look", action: quickLook)
             Button("Show in Finder") { m.reveal(f.path) }
             Button("Copy Path") { m.copy(f.path) }
             if f.id > 0 {
