@@ -77,14 +77,17 @@ def capture_date(value: str, filename: str) -> datetime | None:
     return None
 
 
-def analyze(row: dict, metadata_only: bool = False) -> dict:
-    is_image = row["kind"] == "image"
-    mode = "metadata" if metadata_only else "image" if is_image else "pdf"
-    data = json.loads(run(row["path"], mode))
-    text = " ".join(data["text"].split())[:6000]
-    labels = [label.strip() for label in data["labels"] if label.strip()]
-    country = country_at(data.get("latitude"), data.get("longitude"))
-    captured = capture_date(data.get("captured") or "", row["name"]) if is_image else None
+def read_visuals(path: str, mode: str) -> dict:
+    data = json.loads(run(path, mode))
+    data["country"] = country_at(data.pop("latitude", None), data.pop("longitude", None))
+    return data
+
+
+def analyze(data: dict, filename: str, *, is_image: bool, metadata_only: bool) -> dict:
+    text = "" if metadata_only else " ".join(data["text"].split())[:6000]
+    labels = [] if metadata_only else [label.strip() for label in data["labels"] if label.strip()]
+    country = data["country"]
+    captured = capture_date(data.get("captured") or "", filename) if is_image else None
     date_terms = captured.strftime("%Y-%m-%d %B %Y") if captured else ""
     # Scene labels are observations, not a guess about where the image was taken.
     caption = "Likely subjects: " + ", ".join(labels[:3]) + "." if labels else ""

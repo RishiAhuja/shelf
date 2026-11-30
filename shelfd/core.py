@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
 import os
 import re
@@ -86,6 +87,7 @@ class Shelf:
         self.llm = LLM(settings, db)
         self.lock = threading.Lock()
         self.filesystem_lock = threading.Lock()
+        self.visual_locks = [threading.Lock() for _ in range(8)]
 
     # ------------------------------------------------------------ decide --
     @staticmethod
@@ -507,11 +509,24 @@ class Shelf:
             self.db.save_visuals(row, visual_state=-1)
             return
         try:
-            fields = visual.analyze(row, metadata_only)
+            if row["kind"] == "image":
+                digest = filer.file_digest(Path(path))
+                with self.visual_locks[int(digest[:2], 16) % len(self.visual_locks)]:
+                    self._save_visual_analysis(row, signature, metadata_only, digest)
+            else:
+                self._save_visual_analysis(row, signature, metadata_only, "")
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
             log.info("visual analysis failed for %s: %s", row["name"], e)
             self.db.save_visuals(row, visual_state=-1)
-            return
+
+    def _save_visual_analysis(self, row: dict, signature: tuple, metadata_only: bool, digest: str) -> None:
+        path = row["path"]
+        mode = "metadata" if metadata_only else "image" if digest else "pdf"
+        data = self.db.cached_visuals(digest, metadata_only) if digest else None
+        data = data or visual.read_visuals(path, mode)
+        fields = visual.analyze(data, row["name"], is_image=bool(digest), metadata_only=metadata_only)
+        if digest:
+            fields.update(visual_digest=digest, visual_analysis=json.dumps(data))
         info = Info(path=path, name=row["name"], ext=row["ext"], kind=row["kind"], size=row["size"],
                     inode=row["inode"], mtime=row["mtime"], text=fields["visual_text"])
         fields["sensitive"] = int(row["sensitive"] or private_path(Path(path)) or bool(private_category(info)))

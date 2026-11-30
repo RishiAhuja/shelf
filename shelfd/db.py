@@ -29,6 +29,8 @@ VISUAL_COLUMNS = {
     "visual_caption": "TEXT",
     "captured_at": "TEXT",
     "country": "TEXT",
+    "visual_digest": "TEXT",
+    "visual_analysis": "TEXT",
 }
 INDEX_ADDITIONS = VISUAL_COLUMNS | {
     "context_state": "INTEGER NOT NULL DEFAULT 0",
@@ -127,6 +129,8 @@ class DB:
             for column, spec in INDEX_ADDITIONS.items():
                 if column not in columns:
                     self.conn.execute(f"ALTER TABLE files ADD COLUMN {column} {spec}")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS files_visual_digest ON files(visual_digest) "
+                              "WHERE visual_digest IS NOT NULL")
             if "move_identities" not in {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}:
                 self.conn.execute("ALTER TABLE events ADD COLUMN move_identities TEXT")
             existing = tuple(r[1] for r in self.conn.execute("PRAGMA table_info(files_fts)"))
@@ -273,6 +277,13 @@ class DB:
 
     def save_visuals(self, row: dict, **fields: Any) -> bool:
         return self._finish_if_current(row, ("id", "path", "inode", "size", "mtime", "sensitive", "visual_state"), fields)
+
+    def cached_visuals(self, digest: str, metadata_only: bool) -> dict | None:
+        state = "visual_state IN (1,2)" if metadata_only else "visual_state=1"
+        with self.lock:
+            row = self.conn.execute(f"SELECT visual_analysis FROM files WHERE visual_digest=? AND {state} "
+                                    "AND visual_analysis IS NOT NULL LIMIT 1", (digest,)).fetchone()
+        return json.loads(row["visual_analysis"]) if row else None
 
     def finish_description(self, row: dict, **fields: Any) -> bool:
         """Ignore an answer if the file was moved, replaced, or changed while it was in flight."""
