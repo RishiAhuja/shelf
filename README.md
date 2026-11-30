@@ -31,7 +31,7 @@ To launch Shelf automatically when you sign in, turn on **Settings → General �
 
 ## What you can do
 
-- **Find a file by what you remember.** Shelf searches filenames, folder names, extracted document text, text recognized in images, and notes you add. Try `UML revision notes` or `Germany photos August 2026`. Photo filters use country and capture date when that metadata is available.
+- **Find a file by what you remember.** Shelf searches filenames, folder names, extracted document text, text recognized in images, and notes you add. Try `coffee grinder manual`, `Iceland photos July 2024`, or `PDFs last week`. For photos, Shelf reads the capture date and uses available GPS data to match the country.
 - **See why a file matched.** Look for clues like **Schedule text** or **Your note** in the results. Open **Details** for the original filename, the description, and a place to add context. Use Quick Look to check a match before opening it.
 - **File new downloads automatically.** Turn on **File new downloads** in **Status** and choose how long Shelf should wait. Review uncertain destinations in **Inbox**. See where files went in **Recent**, with **Undo** for available moves.
 - **Add context a filename can’t capture.** Optional AI descriptions add searchable titles, summaries, and tags. Add a note with a detail you’ll remember, such as which workshop a photo came from. Use **Ask AI** to interpret a longer query and rank possible matches.
@@ -52,4 +52,4 @@ Local search and text recognition work on your Mac. You can opt into AI under **
 
 ## Background footprint
 
-With the menu closed, Shelf and its background service used **48 MiB** of memory and averaged **0.54% of one CPU core** in a one-minute local-only test on an Apple M4 with 16 GiB of RAM. An earlier build peaked at **160 MiB** during the first index of 1,012 demo files. [Benchmark results and test conditions](docs/resource-benchmark.md)
+With the menu closed, Shelf and its background service used **48 MiB** of memory and averaged **0.54% of one CPU core** in a one-minute local-only test on an Apple M4 with 16 GiB of RAM. [Benchmark results and test conditions](docs/resource-benchmark.md)

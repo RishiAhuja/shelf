@@ -1,41 +1,26 @@
 # Background resource benchmark
 
-Shelf 0.1.0 standalone Apple Silicon build, measured on an Apple M4 with 16 GiB of RAM and macOS 27.0.1. The demo library contains 1,000 text files and 12 JPEGs spread across 24 folders.
+Shelf 0.1.0 Preview 1 on an Apple M4 with 16 GiB of RAM and macOS 27.0.1. The app and bundled service ran with the menu closed for 60 seconds after startup settled. The local-only demo index contained 1,000 text files and 12 JPEGs.
 
-## Idle comparison
+<img src="images/background-footprint.png" width="760" alt="Shelf used 47.6 MiB of median idle memory, split between 18.1 MiB for the menu-bar app and 29.5 MiB for the background service. Average CPU use was 0.54% of one core.">
 
-Both builds ran with the menu closed and the same prebuilt 1,012-file demo index. Each local-only run was sampled for 60 seconds after startup settled.
+| Idle metric | Measurement |
+| --- | ---: |
+| Median total memory | 47.6 MiB |
+| Highest memory sample | 47.7 MiB |
+| Average CPU | 0.54% of one logical core |
+| Total CPU time | 0.33 seconds over one minute |
 
-| Build | Average CPU, one core | Median app memory | Median service memory | Median total memory |
-| --- | ---: | ---: | ---: | ---: |
-| Previous | 1.72% | 18.2 MiB | 80.3 MiB | 98.5 MiB |
-| Optimized | 0.54% | 18.1 MiB | 29.5 MiB | 47.6 MiB |
+## Measurement
 
-The optimized build loads cloud SDKs when an AI request needs them. These samples describe local-only use. Memory can rise after a cloud request loads those libraries.
+Memory is the combined physical footprint of the app and its descendants, sampled every 250 ms. CPU use is the total user and system CPU time divided by elapsed wall time. The sample falls between scheduled rescans. Cloud SDKs load on demand, so memory can rise after an AI request. [Apple’s process resource counters](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h)
 
-## Original first-run benchmark
+## Run the benchmark
 
-| Phase | Duration | Average CPU, one core | Median memory | Peak sampled memory |
-| --- | ---: | ---: | ---: | ---: |
-| Idle, menu closed | 120.2 s | 1.7% | 99.3 MiB | 99.4 MiB |
-| First index and local image analysis | 215.3 s | 88.5% | 99.1 MiB | 159.9 MiB |
-
-During idle sampling, the menu-bar process used about 18 MiB and its service used about 81 MiB. The demo index occupied 8.67 MiB including its SQLite sidecar files. An independent 45-second sample during the idle phase measured 1.74% of one core.
-
-## Reproduce it
-
-Run the resource benchmark in a logged-in macOS session with the packaged build you want to measure. Quit the existing Shelf instance first so the test can use its loopback port.
+Use a logged-in macOS session and quit Shelf first. Pass the preview disk image or a standalone `Shelf.app` bundle to the benchmark script.
 
 ```sh
-uv run --locked python scripts/packaging/benchmark_resources.py dist/Shelf-0.1.0-arm64-test.dmg
+uv run --locked python scripts/packaging/benchmark_resources.py /path/to/Shelf-0.1.0-preview.1-arm64.dmg --idle-seconds 60
 ```
 
-The script also accepts a standalone `Shelf.app` path. It creates a temporary home for the packaged app, generates 1,000 text files and 12 JPEGs, and starts the real menu-bar process and its bundled service. It waits for the initial scan and local image analysis to finish, gives Shelf five seconds to settle, then samples for two minutes with the menu closed. The test keeps automatic filing off and verifies zero cloud calls.
-
-- **Memory** is the sum of the macOS physical footprint counters for the app and its descendants, sampled every 250 ms. The peak is the highest sample observed. The scan can start short-lived helpers between samples.
-- **CPU** is the change in total user and system CPU time divided by elapsed wall time. The script converts Mach clock ticks into nanoseconds before calculating that average. The process tree includes CPU time from its reaped helpers. A value of 100% corresponds to one logical core.
-- **Index size** is the combined logical size of the SQLite index and sidecar files after the run.
-
-Initial indexing includes text extraction, image analysis, and app startup. Idle timing starts with the index already populated and falls between scheduled rescans. The workload is synthetic and skewed toward text files. Indexing time can vary with file formats, photo sizes, macOS version, and hardware.
-
-The memory metric comes from Apple's [process resource counters](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h).
+The script creates a separate local-only library in a temporary folder. It reports the first scan and image analysis, then samples the settled app with the menu closed.
