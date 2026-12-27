@@ -37,6 +37,8 @@ To launch Shelf automatically when you sign in, turn on **Settings → General �
 - **Add context a filename can’t capture.** Optional AI descriptions add searchable titles, summaries, and tags. Add a note with a detail you’ll remember, such as which workshop a photo came from. Use **Ask AI** to interpret a longer query and rank possible matches.
 - **Check what’s happening.** **Status** shows indexing and description progress, files that need text extraction review, and a manual rescan. **Settings → Costs & Workload** shows the size of your library, the description queue, and estimated AI usage costs.
 
+- **Back up to your own cloud library.** Shelf can keep a one-way copy of Downloads and Screenshots in a [Keeps](docs/backup.md) library that you run. Badges in Finder show what is backed up. Backup is off until you connect it.
+
 ### Search shortcuts
 
 | Key | Action |
@@ -49,6 +51,8 @@ To launch Shelf automatically when you sign in, turn on **Settings → General �
 ## Privacy and AI
 
 Local search and text recognition work on your Mac. You can opt into AI under **Settings → AI Provider** with your own API key, which Shelf stores in macOS Keychain. When you use AI, eligible file details such as excerpts, notes, or resized images may be sent to your chosen provider. Turn on **Keep on this Mac** in a file’s Details to exclude it from future AI requests.
+
+Backup is separate from AI and starts off. When you connect a Keeps library, Shelf uploads the files in the folders you choose. Files that look private stay on your Mac, including identity and bank documents, keys, your Personal folder, and anything set to **Keep on this Mac**. So do pictures and PDFs that Shelf can’t read. This check runs on your Mac and can miss some files. [How backup works](docs/backup.md)
 
 ## Background footprint
 

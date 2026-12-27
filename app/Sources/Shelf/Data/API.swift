@@ -43,7 +43,63 @@ struct FileNote: Codable {
     let local_only: Bool
     let keep_on_mac: Bool
     let described_by_ai: Bool
+    let backup: FileBackup?
 }
+
+struct FileBackup: Codable, Equatable {
+    let state: String
+    let backed_up_at: Double?
+    let in_keeps: Bool?
+    let reason: String?
+}
+
+struct BackupStatus: Codable, Equatable {
+    struct Total: Codable, Equatable { let files: Int; let bytes: Int64 }
+    struct Totals: Codable, Equatable { let done: Total; let waiting: Total; let kept: Total; let failed: Total }
+    struct Location: Codable, Equatable, Identifiable {
+        let name: String
+        let path: String
+        let enabled: Bool
+        var id: String { name }
+    }
+
+    let connected: Bool
+    let enabled: Bool
+    let host: String
+    let name: String
+    let phase: String
+    let problem: String
+    let current: String
+    let last_backup_at: Double?
+    let totals: Totals
+    let locations: [Location]
+
+    var summary: String {
+        switch phase {
+        case "off": "Off"
+        case "paused": "Paused"
+        case "problem": "Needs attention"
+        case "scanning": "Checking files"
+        case "working": "\(totals.waiting.files.formatted()) waiting"
+        default: "Up to date"
+        }
+    }
+}
+
+struct BackupItem: Codable, Identifiable {
+    let path: String
+    let reason: String
+    let size: Int64
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var folder: String {
+        let folder = (path as NSString).deletingLastPathComponent
+        let home = FileManager.default.homeDirectoryForCurrentUser.path + "/"
+        return folder.hasPrefix(home) ? String(folder.dropFirst(home.count)) : folder
+    }
+}
+
+struct BackupLink: Codable { let url: URL }
 
 struct ShelfEvent: Codable, Identifiable, Hashable {
     let id: Int
@@ -170,6 +226,7 @@ struct Status: Codable, Equatable {
     let usage_total: Usage
     let root: String?
     let index: IndexStatus?
+    let backup: BackupStatus?
 }
 
 struct Activity: Decodable {
@@ -202,7 +259,7 @@ final class API {
         r.httpMethod = method
         switch path {
         case "/api/ask", "/api/ai/benchmark": r.timeoutInterval = 170
-        case "/api/ai/check": r.timeoutInterval = 60
+        case "/api/ai/check", "/api/backup/connect": r.timeoutInterval = 60
         case "/api/ai", "/api/ai/disconnect": r.timeoutInterval = 65
         default: r.timeoutInterval = 12
         }

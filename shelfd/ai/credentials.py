@@ -11,6 +11,9 @@ SUCCESS = 0
 
 
 class Keychain:
+    def __init__(self, service: bytes = SERVICE):
+        self.service = service
+
     @cached_property
     def security(self):
         framework = c.CDLL("/System/Library/Frameworks/Security.framework/Security")
@@ -41,7 +44,7 @@ class Keychain:
 
     def _find(self, account: bytes, length=None, data=None, item=None) -> int:
         return self.security.SecKeychainFindGenericPassword(
-            None, len(SERVICE), SERVICE, len(account), account, length, data, item,
+            None, len(self.service), self.service, len(account), account, length, data, item,
         )
 
     def get(self, account: str) -> str:
@@ -61,7 +64,7 @@ class Keychain:
         status = self._find(name, item=c.byref(item))
         if status == ITEM_NOT_FOUND:
             self._check(self.security.SecKeychainAddGenericPassword(
-                None, len(SERVICE), SERVICE, len(name), name, len(data), data, None,
+                None, len(self.service), self.service, len(name), name, len(data), data, None,
             ))
         else:
             self._check(status)

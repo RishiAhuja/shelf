@@ -15,6 +15,7 @@ from ..ai.benchmark import run_benchmark
 from ..ai.estimates import estimate
 from ..ai.service import LLMUnavailable
 from ..ai.settings import configure, disconnect, public_settings, read_config
+from ..backup.service import Backup
 from ..config import ROOT, Settings, save_settings
 from ..core import DESCRIPTION_WORKERS, Shelf
 from ..search import public_file
@@ -25,7 +26,11 @@ from .watcher import Watcher
 log = logging.getLogger("shelf.http")
 
 
-def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str, backfill: Backfill):
+def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str, backfill: Backfill,
+                 backup: Backup):
+    def with_backup(note: dict) -> dict:
+        return note | {"backup": backup.file_state(note["path"])}
+
     class H(BaseHTTPRequestHandler):
         server_version = "Shelf/" + VERSION
 
@@ -70,7 +75,15 @@ def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str,
                         "processing": watcher.processing, "last_error": watcher.last_error,
                         "counts": shelf.db.counts(), "usage_24h": shelf.db.usage_totals(day),
                         "usage_total": shelf.db.usage_totals(0), "root": str(ROOT),
-                        "index": backfill.status()})
+                        "index": backfill.status(), "backup": backup.status()})
+                elif u.path == "/api/backup":
+                    self._send(200, backup.status())
+                elif u.path == "/api/backup/watched":
+                    self._send(200, {"folders": backup.watched_folders()})
+                elif u.path == "/api/backup/folder":
+                    self._send(200, {"states": backup.folder_states(q["path"])})
+                elif u.path == "/api/backup/items":
+                    self._send(200, backup.items(q.get("state", "")))
                 elif u.path == "/api/ai":
                     self._send(200, public_settings(shelf.llm))
                 elif u.path == "/api/estimates":
@@ -92,7 +105,7 @@ def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str,
                 elif u.path == "/api/extraction-issues":
                     self._send(200, shelf.db.extraction_issues())
                 elif u.path == "/api/note":
-                    self._send(200, shelf.file_note(int(q["id"])))
+                    self._send(200, with_backup(shelf.file_note(int(q["id"]))))
                 elif u.path == "/api/folders":
                     self._send(200, [f["path"] for f in taxonomy.folders() if "<YYYY-MM>" not in f["path"]])
                 else:
@@ -131,11 +144,26 @@ def make_handler(shelf: Shelf, watcher: Watcher, settings: Settings, token: str,
                 elif u.path == "/api/note":
                     updated = shelf.set_file_note(int(b["id"]), b["note"], b["revision"])
                     backfill.wake.set()
-                    self._send(200, updated)
+                    self._send(200, with_backup(updated))
                 elif u.path == "/api/privacy":
                     updated = shelf.set_cloud_hold(int(b["id"]), b["enabled"])
+                    try:
+                        backup.choose(updated["path"], "keep" if b["enabled"] else "auto")
+                    except (OSError, ValueError):
+                        pass  # Not in a folder that is backed up.
                     backfill.wake.set()
-                    self._send(200, updated)
+                    self._send(200, with_backup(updated))
+                elif u.path == "/api/backup/connect":
+                    self._send(200, backup.connect(b.get("code", ""), b.get("locations")))
+                elif u.path == "/api/backup/disconnect":
+                    self._send(200, backup.disconnect())
+                elif u.path == "/api/backup/settings":
+                    self._send(200, backup.configure(b))
+                elif u.path == "/api/backup/choose":
+                    backup.choose_all(b.get("paths"), b.get("choice", ""))
+                    self._send(200, {"ok": True})
+                elif u.path == "/api/backup/link":
+                    self._send(200, {"url": backup.link(str(b.get("path", "")))})
                 elif u.path == "/api/approve":
                     self._send(200, shelf.approve(int(b["id"]), b.get("folder"), b.get("name")))
                 elif u.path == "/api/undo":

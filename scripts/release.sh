@@ -28,7 +28,7 @@ mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 
 echo "Building Shelf $version ($architecture)"
-uv sync --locked --group release --no-dev --python 3.12 --managed-python
+uv sync --locked --group release --no-default-groups --python 3.12 --managed-python
 swift build --package-path app --scratch-path "$work/swift" -c release
 binaries="$(swift build --package-path app --scratch-path "$work/swift" -c release --show-bin-path)"
 mkdir "$work/image"
@@ -52,6 +52,8 @@ codesign --force --sign "$identity" ${sign_flags[@]+"${sign_flags[@]}"} \
     --identifier com.rishi.shelf.daemon "$app/Contents/Helpers/ShelfRuntime.app"
 codesign --force --sign "$identity" ${sign_flags[@]+"${sign_flags[@]}"} \
     --identifier com.rishi.shelf.vision "$app/Contents/MacOS/ShelfVision"
+codesign --force --sign "$identity" ${sign_flags[@]+"${sign_flags[@]}"} \
+    --entitlements "$repo/scripts/packaging/finder.entitlements" "$app/Contents/PlugIns/ShelfFinder.appex"
 codesign --force --sign "$identity" ${sign_flags[@]+"${sign_flags[@]}"} "$app"
 codesign --verify --deep --strict "$app"
 "$work/venv/bin/python" "$repo/scripts/packaging/smoke.py" "$app"

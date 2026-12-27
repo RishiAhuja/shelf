@@ -15,7 +15,7 @@ struct ShelfSettingsView: View {
     @State private var confirmRemoval = false
 
     private enum SettingsTab: String, CaseIterable {
-        case ai = "AI Provider", costs = "Costs & Workload", general = "General"
+        case ai = "AI Provider", costs = "Costs & Workload", backup = "Backup", general = "General"
     }
 
     var body: some View {
@@ -34,6 +34,8 @@ struct ShelfSettingsView: View {
                     .scrollBounceBehavior(.basedOnSize)
             case .costs:
                 CostSettingsView(settings: settings)
+            case .backup:
+                BackupSettingsView()
             case .general:
                 GeneralSettingsView()
             }

@@ -18,12 +18,15 @@ binaries="$(swift build --package-path app -c release --show-bin-path)"
 built="$work/Shelf.app"
 make_bundle "$built" "$repo" "$binaries" development "$work"
 codesign --force --sign - --identifier "$label.vision" "$built/Contents/MacOS/ShelfVision"
+codesign --force --sign - --entitlements "$repo/scripts/packaging/finder.entitlements" \
+    "$built/Contents/PlugIns/ShelfFinder.appex"
 codesign --force --sign - "$built"
 codesign --verify --deep --strict "$built"
 
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/Shelf"
 launchctl bootout "$service" 2>/dev/null || true
 pkill -u "$(id -u)" -f "^$app/Contents/MacOS/Shelf( |$)" 2>/dev/null || true
+pkill -u "$(id -u)" -f "^$app/Contents/PlugIns/ShelfFinder.appex/" 2>/dev/null || true
 rm -rf "$app"
 ditto "$built" "$app"
 

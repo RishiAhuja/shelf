@@ -17,6 +17,7 @@ struct StatusView: View {
                         }
                         indexSection(status)
                         filingSection(status)
+                        if let backup = status.backup, backup.connected { backupSection(backup) }
                         disclosures(status)
                     }
                     .frame(maxWidth: 620)
@@ -195,6 +196,21 @@ struct StatusView: View {
             }
             if !status.last_error.isEmpty {
                 InlineError(title: "Filing needs attention", message: status.last_error)
+            }
+        }
+    }
+
+    private func backupSection(_ backup: BackupStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Text("Backup to Keeps").font(.headline)
+            statusLine("Files backed up", backup.totals.done.files.formatted())
+            statusLine("Status", backup.summary)
+            if backup.phase == "working" {
+                BackupProgress(backup: backup)
+            }
+            if !backup.problem.isEmpty {
+                InlineError(title: "Backup is waiting", message: backup.problem)
             }
         }
     }

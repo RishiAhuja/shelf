@@ -10,6 +10,7 @@ let package = Package(
             path: "Sources/Shelf",
             swiftSettings: [.unsafeFlags(["-parse-as-library"]), .swiftLanguageMode(.v5)]
         ),
-        .executableTarget(name: "ShelfVision")
+        .executableTarget(name: "ShelfVision"),
+        .executableTarget(name: "ShelfFinder", swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

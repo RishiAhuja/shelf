@@ -29,6 +29,7 @@ struct FileNoteEditor: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         details(entry)
+                        if let backup = entry.backup, !backup.state.isEmpty { backupLine(backup, path: entry.path) }
                         Text("Your note").font(.subheadline.weight(.semibold))
                         TextEditor(text: Binding(get: { note }, set: { value in
                             note = value
@@ -54,7 +55,7 @@ struct FileNoteEditor: View {
                         Toggle("Keep on this Mac", isOn: Binding(get: { self.entry?.keep_on_mac ?? false },
                             set: { value in Task { await updatePrivacy(value) } }))
                             .disabled(saving)
-                            .help("Exclude this file from future AI requests.")
+                            .help("Exclude this file from future AI requests and backups.")
                         if !error.isEmpty { InlineError(title: "Couldn’t update the file", message: error) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,6 +138,35 @@ struct FileNoteEditor: View {
             }
         }
         .textSelection(.enabled)
+    }
+
+    private func backupLine(_ backup: FileBackup, path: String) -> some View {
+        let (label, icon) = switch backup.state {
+        case "done": ("Backed up to Keeps", "checkmark.circle")
+        case "waiting": ("Waiting to back up", "arrow.up.circle")
+        case "kept": ("Not backed up", "lock")
+        default: ("Couldn’t back up", "exclamationmark.circle")
+        }
+        let date = backup.backed_up_at.map {
+            Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened)
+        }
+        let detail = backup.state == "done" ? date : backup.reason
+        return HStack(alignment: .firstTextBaseline) {
+            Label([label, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "), systemImage: icon)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if backup.in_keeps == true {
+                Button("Open in Keeps") { Task { await openInKeeps(path) } }.buttonStyle(.borderless)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func openInKeeps(_ path: String) async {
+        do {
+            let link = try await API.shared.post("/api/backup/link", ["path": path], as: BackupLink.self)
+            NSWorkspace.shared.open(link.url)
+        } catch { self.error = error.localizedDescription }
     }
 
     private func updatePrivacy(_ enabled: Bool) async {
