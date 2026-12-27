@@ -411,6 +411,10 @@ class DB:
         with self.lock:
             return [(r["id"], json.loads(r["operation"])) for r in self.conn.execute("SELECT * FROM pending_moves")]
 
+    def cancel_moves(self, oid: int) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("DELETE FROM pending_moves WHERE id=?", (oid,))
+
     def finish_moves(self, oid: int, operation: dict) -> int:
         """Publish the disk changes, the file rows, and the history entry together."""
         steps = operation["steps"]

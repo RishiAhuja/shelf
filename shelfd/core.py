@@ -178,7 +178,7 @@ class Shelf:
         return folder
 
     # -------------------------------------------------------------- file --
-    def process(self, path: str) -> dict:
+    def process(self, path: str, wait_for_ai: bool = False) -> dict:
         """Decide and file one new download. Returns the event."""
         with self.lock:
             p = Path(path)
@@ -189,6 +189,8 @@ class Shelf:
                 d = self.decide(info)
                 err = ""
             except Exception as e:  # model down, filtered, no az login...
+                if wait_for_ai and isinstance(e, LLMUnavailable):
+                    raise
                 log.warning("decide failed for %s: %s", p.name, e)
                 d, err = Decision(folder="", filename=info.name, reason=f"Could not classify: {e}"), str(e)
             folder = self._valid_folder(d.folder)
@@ -242,7 +244,13 @@ class Shelf:
             return self._finish_moves(oid, operation)
 
     def _finish_moves(self, oid: int, operation: dict) -> int:
-        filer.apply_moves(operation["steps"])
+        try:
+            filer.apply_moves(operation["steps"])
+        except (OSError, ValueError):
+            # Nothing is half done once the files are back, so one bad move must not block the next one.
+            if filer.revert_moves(operation["steps"]):
+                self.db.cancel_moves(oid)
+            raise
         if operation["kind"] in ("filed", "approved"):
             new = Path(operation["steps"][-1]["destination"])
             fields = operation["fields"]
@@ -258,7 +266,8 @@ class Shelf:
                     self._finish_moves(oid, operation)
                 except (ValueError, OSError) as error:
                     log.error("interrupted move needs attention: %s", error)
-                    return f"An interrupted move needs attention. {error}"
+                    if self.db.pending_moves():
+                        return f"An interrupted move needs attention. {error}"
         return ""
 
     def approve(self, fid: int, folder: str | None = None, name: str | None = None) -> dict:

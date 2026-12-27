@@ -34,14 +34,15 @@ NAME_PRIVATE = [
                r"|medical[-_ ]?report|discharge[-_ ]?summary"),
 ]
 TEXT_PRIVATE = [
+    # \A: two phrases anywhere in the text. Without it, the search starts again at every character.
     ("keys", r"-----BEGIN (RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|\"private_key\"\s*:"),
-    ("ids", r"(?=.*\b\d{4}\s\d{4}\s\d{4}\b)(?=.*(UIDAI|Aadhaar|Unique Identification))"),
-    ("ids", r"(?=.*\b[A-Z]{5}\d{4}[A-Z]\b)(?=.*(Permanent Account Number|INCOME TAX DEPARTMENT))"),
-    ("ids", r"(?=.*Republic of India)(?=.*Passport No)"),
-    ("finance", r"(?=.*(Account Statement|Statement of Account))(?=.*(Closing Balance|IFSC))"),
-    ("finance", r"(?=.*Pay ?Slip)(?=.*(Net Pay|Gross))"),
-    ("finance", r"(?=.*(INCOME TAX|Income Tax Return|ITR-\d))(?=.*(Assessment Year|Acknowledgement))"),
-    ("health", r"(?=.*(Patient Name|Patient ID|Ref\. ?By))(?=.*(Hemoglobin|Haemoglobin|Reference Range|Biological Ref))"),
+    ("ids", r"\A(?=.*\b\d{4}\s\d{4}\s\d{4}\b)(?=.*(UIDAI|Aadhaar|Unique Identification))"),
+    ("ids", r"\A(?=.*\b[A-Z]{5}\d{4}[A-Z]\b)(?=.*(Permanent Account Number|INCOME TAX DEPARTMENT))"),
+    ("ids", r"\A(?=.*Republic of India)(?=.*Passport No)"),
+    ("finance", r"\A(?=.*(Account Statement|Statement of Account))(?=.*(Closing Balance|IFSC))"),
+    ("finance", r"\A(?=.*Pay ?Slip)(?=.*(Net Pay|Gross))"),
+    ("finance", r"\A(?=.*(INCOME TAX|Income Tax Return|ITR-\d))(?=.*(Assessment Year|Acknowledgement))"),
+    ("health", r"\A(?=.*(Patient Name|Patient ID|Ref\. ?By))(?=.*(Hemoglobin|Haemoglobin|Reference Range|Biological Ref))"),
 ]
 PRIVATE_DEST = {
     "keys": ("Personal/Keys-and-Secrets", 0.95),

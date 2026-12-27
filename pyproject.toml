@@ -12,3 +12,7 @@ dependencies = [
 [dependency-groups]
 mcp = ["mcp>=2.3.0"]
 release = ["pyinstaller==6.20.0"]
+
+[tool.uv]
+# The Claude connector runs from a development checkout, so install it there by default.
+default-groups = ["mcp"]

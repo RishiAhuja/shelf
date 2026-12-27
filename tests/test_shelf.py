@@ -1,4 +1,5 @@
 import sqlite3
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -8,8 +9,8 @@ from unittest.mock import patch
 
 from shelfd import core, db, filer, privacy, search, taxonomy, visual
 from shelfd.config import Settings
-from shelfd.extract import inspect
-from shelfd.rules import Decision
+from shelfd.extract import Info, inspect
+from shelfd.rules import Decision, private_category
 
 
 class ShelfTests(unittest.TestCase):
@@ -90,6 +91,20 @@ class ShelfTests(unittest.TestCase):
         issues = store.extraction_issues()
         self.assertEqual([row["name"] for row in issues], ["broken.jpg"])
         self.assertEqual(len(issues), store.visual_counts()["failed"])
+
+    def test_private_text_is_found_anywhere_and_quickly(self):
+        def category(text):
+            return private_category(Info(path="/x/note.txt", name="note.txt", ext="txt", kind="document", size=1,
+                                         inode=1, mtime=0, text=text))
+        padding = "ordinary words, 12 of them\n" * 90
+        for expected, text in (("ids", f"{padding}ABCDE1234F {padding}Permanent Account Number"),
+                               ("finance", f"{padding}Closing Balance\n{padding}statement of account"),
+                               ("health", f"Haemoglobin{padding}Patient Name"), ("keys", padding + '"private_key" : "x"'),
+                               (None, f"{padding}Closing Balance{padding}")):
+            self.assertEqual(category(text), expected)
+        started = time.perf_counter()
+        category("the closing words of a long page " * 200)
+        self.assertLess(time.perf_counter() - started, 0.2)
 
     def test_source_domains_and_manual_keep_on_mac(self):
         shelf = self.open()

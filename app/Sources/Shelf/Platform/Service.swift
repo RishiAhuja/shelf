@@ -105,7 +105,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         } else {
-            let esc = { (s: String) in s.replacingOccurrences(of: "\"", with: "'") }
+            let esc = { (s: String) in s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "'") }
             NSAppleScript(source: "display notification \"\(esc(body))\" with title \"\(esc(title))\"")?
                 .executeAndReturnError(nil)
         }

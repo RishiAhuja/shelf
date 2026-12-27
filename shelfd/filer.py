@@ -14,13 +14,20 @@ from pathlib import Path
 from .config import ROOT
 
 BAD = re.compile(r'[/\\:\x00-\x1f]')
+MAX_NAME_BYTES = 200
 
 
 def clean_name(name: str, ext: str) -> str:
     name = BAD.sub("-", name).strip().strip(".") or "file"
     if ext and not name.lower().endswith("." + ext.lower()):
         name = f"{name}.{ext}"
-    return name[:200]
+    # macOS limits a name to 255 bytes. Shorten the stem so the file keeps its type, and leave room for "_2".
+    suffix = Path(name).suffix if ext else ""
+    stem = name.removesuffix(suffix)
+    room = MAX_NAME_BYTES - len(suffix.encode())
+    if len(stem.encode()) > room:
+        stem = stem.encode()[:room].decode(errors="ignore").rstrip()
+    return stem + suffix
 
 
 def clean_folder(folder: str) -> str:
@@ -80,10 +87,28 @@ def plan_moves(pairs: list[tuple[Path, Path]]) -> list[dict]:
     return steps
 
 
-def apply_moves(steps: list[dict]) -> None:
+def _rename(src: Path, dst: Path) -> None:
     rename = ctypes.CDLL(None, use_errno=True).renamex_np
     rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
+    if rename(os.fsencode(src), os.fsencode(dst), 0x00000004) != 0:  # RENAME_EXCL
+        error = ctypes.get_errno()
+        raise OSError(error, f"Could not move {rel(src)} to {rel(dst)}: {os.strerror(error)}")
+
+
+def revert_moves(steps: list[dict]) -> bool:
+    """Put back the steps that reached the disk. False if a file could not be returned to where it was."""
+    for step in reversed(steps):
+        src, dst = Path(step["source"]), Path(step["destination"])
+        if identity(dst) == step["identity"]:
+            try:
+                _rename(dst, src)
+            except OSError:
+                return False
+    return True
+
+
+def apply_moves(steps: list[dict]) -> None:
     root = ROOT.resolve()
     for step in steps:
         src, dst = Path(step["source"]), Path(step["destination"])
@@ -95,9 +120,7 @@ def apply_moves(steps: list[dict]) -> None:
         if identity(src) != fingerprint:
             raise ValueError(f"{rel(src)} was moved or replaced")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if rename(os.fsencode(src), os.fsencode(dst), 0x00000004) != 0:  # RENAME_EXCL
-            error = ctypes.get_errno()
-            raise OSError(error, f"Could not move {rel(src)} to {rel(dst)}: {os.strerror(error)}")
+        _rename(src, dst)
 
 
 def _hexplist(obj) -> str:
