@@ -34,6 +34,9 @@ binaries="$(swift build --package-path app --scratch-path "$work/swift" -c relea
 mkdir "$work/image"
 app="$work/image/Shelf.app"
 make_bundle "$app" "$repo" "$binaries" release "$work"
+# Debug symbols name the folders of the Mac that built the app.
+strip -S "$app/Contents/MacOS/Shelf" "$app/Contents/MacOS/ShelfVision" \
+    "$app/Contents/PlugIns/ShelfFinder.appex/Contents/MacOS/ShelfFinder"
 "$work/venv/bin/python" "$repo/scripts/packaging/notices.py" "$app/Contents/Resources/ThirdPartyNotices"
 
 python_flags=()
