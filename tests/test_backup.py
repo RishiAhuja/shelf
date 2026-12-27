@@ -163,6 +163,63 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.keeps.gone, {"Downloads/Sem 5/b.txt"})
         self.assertIn("Downloads/Sem 5/b.txt", self.keeps.places)
 
+    def test_identical_copies_are_uploaded_once(self):
+        self.connect()
+        for name in ("a.txt", "b.txt", "Sub/c.txt"):
+            self.file(name, "the same")
+        self.run_all()
+        self.assertEqual((len(self.keeps.uploads), len(self.keeps.places)), (1, 3))
+
+    def test_a_copy_that_cannot_be_sent_does_not_hold_back_the_others(self):
+        self.connect()
+        faults = {"deleted": lambda path: path.unlink(), "edited": lambda path: path.write_text("another text"),
+                  "kept": lambda path: self.backup.choose(str(path), "keep")}
+        for number, (name, fault) in enumerate(faults.items()):
+            with self.subTest(name):
+                for copy in ("a", "b", "c"):
+                    self.file(f"{name}/{copy}.txt", f"the same {number}")
+                self.backup.scan()
+                while self.backup.check_some(self.workers):
+                    pass
+                tried = []
+
+                def once(path):
+                    if path.parent.name != name:
+                        return  # Left over from the case before.
+                    tried.append(path)
+                    if len(tried) == 1:
+                        fault(path)
+                self.keeps.on_upload = once
+                if name == "kept":  # Chosen after the batch was picked, and before its first upload.
+                    first = Path(self.backup.next_batch()[0]["path"])
+                    real = self.keeps.call
+
+                    def call(action, **body):
+                        if action == "prepare":
+                            fault(first)
+                        return real(action, **body)
+                    tried.append(first)
+                    with patch.object(self.keeps, "call", call):
+                        self.backup.step(self.workers)
+                else:
+                    self.backup.step(self.workers)
+                sent = {place for place in self.keeps.places if f"/{name}/" in place}
+                self.assertEqual((len(tried), len(sent)), (2, 2))
+                self.assertFalse(any(place.endswith(f"/{name}/{tried[0].name}") for place in sent))
+
+    def test_the_log_never_holds_an_upload_address(self):
+        import logging
+
+        from shelfd.__main__ import setup_logging
+        root, client = logging.getLogger(), logging.getLogger("httpx2")
+        self.addCleanup(root.setLevel, root.level)
+        self.addCleanup(client.setLevel, client.level)
+        root.setLevel(logging.INFO)  # What the service runs with.
+        client.setLevel(logging.NOTSET)
+        with patch("logging.basicConfig"):
+            setup_logging(False)
+        self.assertFalse(client.isEnabledFor(logging.INFO))
+
     def test_a_new_file_at_an_old_place_does_not_erase_the_moved_one(self):
         self.connect()
         old = self.file("report.txt", "january")

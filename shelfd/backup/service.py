@@ -412,20 +412,36 @@ class Backup:
         targets = client.call("prepare", files=[{"digest": row["digest"], "bytes": row["size"]} for row in new])["files"] \
             if new else []
 
-        def upload(pair: tuple[dict, dict]) -> KeepsError | OSError | None:
-            row, target = pair
-            if target["stored"] or not self._allowed(row):
-                return None
-            self.current = Path(row["path"]).name
-            try:
-                client.upload(target, Path(row["path"]), row["size"])
-                return None
-            except (KeepsError, OSError) as error:
-                return error
+        def upload(copies: list[tuple[dict, dict]]) -> dict[int, KeepsError | OSError | None]:
+            """Send identical files once. A copy that can't be sent, or is kept here, leaves it to the next one."""
+            results: dict[int, KeepsError | OSError | None] = {}
+            stored = copies[0][1]["stored"]
+            for row, target in copies:
+                if not stored:
+                    if not self._allowed(row):
+                        continue
+                    self.current = Path(row["path"]).name
+                    try:
+                        client.upload(target, Path(row["path"]), row["size"])
+                        stored = True
+                    except Unreachable as error:
+                        return results | {copy["id"]: error for copy, _ in copies if copy["id"] not in results}
+                    except (KeepsError, OSError) as error:
+                        results[row["id"]] = error
+                        continue
+                results[row["id"]] = None
+            return results
 
+        same: dict[str, list[tuple[dict, dict]]] = {}
+        for row, target in zip(new, targets, strict=True):
+            same.setdefault(row["digest"], []).append((row, target))
+        results = {key: error for part in workers.map(upload, same.values()) for key, error in part.items()}
         ready = [row for row in batch if row["digest"] == row["remote_digest"]]
         interrupted: list[tuple[dict, KeepsError]] = []
-        for row, error in zip(new, workers.map(upload, zip(new, targets, strict=True)), strict=True):
+        for row in new:
+            if row["id"] not in results:
+                continue  # Kept on this Mac a moment ago.
+            error = results[row["id"]]
             if error is None:
                 ready.append(row)
             elif isinstance(error, Unreachable):

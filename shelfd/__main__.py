@@ -17,6 +17,8 @@ def setup_logging(to_file: bool) -> None:
         handlers = [RotatingFileHandler(LOG_DIR / "shelfd.log", maxBytes=2_000_000, backupCount=3)]
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # It logs every address in full, and an upload address works like a short-lived key.
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 
 def main() -> None:
