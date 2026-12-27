@@ -19,7 +19,7 @@ Maybe you remember the topic of a PDF, the words on a screenshot, or the country
 
 ## Get Shelf
 
-**Apple Silicon · macOS 15 or later.** [Download Shelf 0.1.0 Preview 1](https://github.com/RishiAhuja/shelf/releases/tag/v0.1.0-preview.1).
+**Apple Silicon · macOS 15 or later.** [Download Shelf 0.2.0 Preview 1](https://github.com/RishiAhuja/shelf/releases/tag/v0.2.0-preview.1).
 
 The preview uses an ad hoc signature. macOS Gatekeeper may block the app when you first open it. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
 
