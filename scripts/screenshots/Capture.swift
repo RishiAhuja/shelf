@@ -75,7 +75,7 @@ struct Capture {
 
     private static let demoStatus = #"""
     {
-      "version": "0.2.0", "paused": false, "grace_minutes": 5, "threshold": 0.7,
+      "version": "0.2.1", "paused": false, "grace_minutes": 5, "threshold": 0.7,
       "pending": [], "processing": "", "last_error": "",
       "counts": {"indexed": 1248, "inbox": 0, "summarized": 1122},
       "usage_24h": {"calls": 118, "input_tokens": 207220, "output_tokens": 29827, "cost_usd": 0.036},
