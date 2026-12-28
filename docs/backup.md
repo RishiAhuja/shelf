@@ -2,7 +2,7 @@
 
 Shelf can keep a copy of Downloads and Screenshots in Keeps, a private file library that you host yourself. The copy is one-way. Shelf never changes or deletes files on your Mac because of something in Keeps.
 
-Keeps is a separate project and isn't publicly available yet. Without a Keeps library, this feature stays off and Shelf works as before.
+[Keeps](https://github.com/RishiAhuja/keeps) is a separate open-source project that runs in your own AWS account. Its readme explains [how to set it up](https://github.com/RishiAhuja/keeps#set-up-your-own). Without a Keeps library, this feature stays off and Shelf works as before.
 
 ## Turn it on
 
